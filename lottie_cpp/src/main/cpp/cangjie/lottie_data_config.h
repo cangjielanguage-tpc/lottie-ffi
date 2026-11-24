@@ -6,6 +6,7 @@
 #define RLOTTIE510828_LOTTIE_DATA_CONFIG_H
 
 #include <stdint.h>  // 提供 uint8_t 的定义
+#include <cstddef>   // 提供 offsetof（FFI 布局契约校验）
 
 #include "dataManager/lottie_config_data.h"
 
@@ -76,9 +77,35 @@ struct LottieDataConfig {
     LottieListenerConfig listener;
 
     /**
+     * FFI 边界的图像资源结构：必须与仓颉侧 @C struct ImageAssetDelegate 布局一致
+     * （两个 CString 指针，共 16 字节）。不可直接复用内部含 std::string 成员的
+     * ImageAssetDelegate（每元素 64 字节），否则 C 侧按错误步长读取数组，
+     * 造成越界与类型混淆（垃圾字节被当 std::string 拷贝）。
+     */
+    struct CJImageAssetDelegate {
+        char *refId;
+        char *fileName;
+    };
+    // 编译期锁定 FFI 布局契约：与仓颉侧 @C struct ImageAssetDelegate 布局一致。
+    // 校验总尺寸、对齐与成员偏移，任一不符即编译失败，避免跨语言按错误步长读取数组。
+    // 注意：本断言仅能锁定 C 侧自身布局（评审 info）——仓颉侧定义位于
+    // lottie/src/main/cangjie/lottie_data_config.cj 的 @C struct ImageAssetDelegate
+    //（语言无 static_assert，无法编译期互锁），任一侧增删字段必须人工同步两侧注释互指。
+    // 生命周期约定：refId/fileName 指向的内存由仓颉侧（LibC.mallocCString）持有并在
+    // FFI 调用期间保持有效；C 侧只在调用期间拷贝为内部 std::string，不持有指针本身。
+    static_assert(sizeof(CJImageAssetDelegate) == 2 * sizeof(void *),
+                  "FFI layout mismatch with cangjie ImageAssetDelegate");
+    static_assert(alignof(CJImageAssetDelegate) == alignof(void *),
+                  "FFI alignment mismatch with cangjie ImageAssetDelegate");
+    static_assert(offsetof(CJImageAssetDelegate, refId) == 0,
+                  "FFI offset mismatch: refId");
+    static_assert(offsetof(CJImageAssetDelegate, fileName) == sizeof(void *),
+                  "FFI offset mismatch: fileName");
+
+    /**
      * 设置待替换的图像资源(url/base64)
      */
-    ImageAssetDelegate *setImageAssetDelegate;
+    CJImageAssetDelegate *setImageAssetDelegate;
     long long setImageAssetDelegateSize;
     
 

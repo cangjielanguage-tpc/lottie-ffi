@@ -16,6 +16,7 @@
 #define LOTTIETURBO_FILE_CACHE_H
 
 #include "cache/lottie_cache.h"
+#include <mutex>
 
 namespace LottieTurbo {
 class FileCache {
@@ -60,9 +61,9 @@ private:
     size_t maxMemory_{defaultMaxMemory_};
     std::atomic<size_t> currentMemory_{0};
     LottieCaches<std::shared_ptr<FileInfo>> cache_;
-    static FileCache *fileInstance_;
     bool isForbidden_{false};
     std::unordered_map<std::string, size_t> tmpDirRecods;
+    mutable std::mutex tmpDirMutex_; // 保护 tmpDirRecods 的跨线程访问（SEC-M5/F8，对标上游）
     bool isInitCache_{false};
 };
 

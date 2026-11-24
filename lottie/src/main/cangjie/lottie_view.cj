@@ -1,7 +1,3 @@
-/*
- * Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
- */
-
 package lottie
 
 import std.time.*
@@ -45,7 +41,8 @@ public class LottieView {
         this.config.lottieId = lottieId
 
         let displayInfo: Display = getDefaultDisplaySync();
-        let animationConfig: AnimationConfig = AnimationConfig(
+        // var 绑定：struct 为值语义，构造后注入 animator 需要可变实例（let 绑定不允许修改任何成员）
+        var animationConfig: AnimationConfig = AnimationConfig(
             lottieId: lottieId,
             path: this.config.path,
             radius: this.config.radius,
@@ -60,9 +57,10 @@ public class LottieView {
             controller: this.controller,
             listener: this.config.listener,
             density: Float64(displayInfo.densityDPI),
-            setImageAssetDelegate: this.config.setImageAssetDelegate,
-            animator: this.controller.getAnimatorPtr()
+            setImageAssetDelegate: this.config.setImageAssetDelegate
         )
+        // 内部字段：由视图注入原生 animator 指针（不作为公共构造参数，防止外部注入任意指针值）
+        animationConfig.animator = this.controller.getAnimatorPtr()
         this.config = animationConfig
 
         createNativeRoot(

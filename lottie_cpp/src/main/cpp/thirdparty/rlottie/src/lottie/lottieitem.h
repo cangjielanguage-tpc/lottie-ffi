@@ -236,6 +236,10 @@ public:
     int          id() const { return mLayerData->id(); }
     int          parentId() const { return mLayerData->parentId(); }
     void         setParentLayer(Layer *parent) { mParentLayer = parent; }
+    /* parent 链只读访问器（安全修复配套）：CompLayer 链接断环检测需跨对象
+       读其它 Layer 的 mParentLayer，protected 成员在派生类中仅能经同类对象访问，
+       故收敛为公有只读出口（评审 #29 系列同型口径） */
+    const Layer *parentLayer() const { return mParentLayer; }
     void         setComplexContent(bool value) { mComplexContent = value; }
     bool         complexContent() const { return mComplexContent; }
     virtual void update(float frameNo, const VMatrix &parentMatrix,

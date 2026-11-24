@@ -19,6 +19,7 @@
 #include "controller/lottie_handler.h"
 #include "cangjie/lottie_xcomponent_node.h"
 #include <cstdint>
+#include <mutex>
 #include <unordered_map>
 
 namespace LottieTurbo {
@@ -43,6 +44,12 @@ private:
     LottieManagerMap &operator=(LottieManagerMap &&) = delete;
 
     std::unordered_map<std::string, std::unique_ptr<contentHandle>> lottieHandlerMap_;
+    // 保护 lottieHandlerMap_ 的跨线程访问（UI/渲染/销毁线程）。
+    // 加锁约定：实现文件 lottie_manager_map.cpp 中全部 8 个访问方法
+    // （Get/Set Handle/Rect/Window、Add、Delete）均持此锁；
+    // 对外返回的 handler 为 shared_ptr 值拷贝（快照语义），锁外使用安全；
+    // Delete 已将最后持有者的析构移至锁外，避免析构链重入本类导致死锁。
+    mutable std::mutex mapMutex_;
 
 public:
     static LottieManagerMap &getInstance();

@@ -228,12 +228,27 @@ void renderer::ImageLayer::buildLayerNode()
         auto lotDrawable = static_cast<renderer::Drawable *>(i);
         lotDrawable->sync();
 
-        lotDrawable->mCNode->mImageInfo.data =
-            lotDrawable->mBrush.mTexture->mBitmap.data();
-        lotDrawable->mCNode->mImageInfo.width =
-            int(lotDrawable->mBrush.mTexture->mBitmap.width());
-        lotDrawable->mCNode->mImageInfo.height =
-            int(lotDrawable->mBrush.mTexture->mBitmap.height());
+        // 图片资源缺失（refId 悬空或资源未就绪）时构造函数未 setBrush，
+        // brush 停留在 NoBrush，mTexture 为未初始化的残留值而非一定为 nullptr，
+        // 不能只判空指针，需按 brush 类型判断，否则 renderTree 会解引用野指针崩溃。
+        if (lotDrawable->mBrush.type() != VBrush::Type::Texture ||
+            lotDrawable->mBrush.mTexture == nullptr) {
+            continue;
+        }
+        
+        // 安全修复：图片资源缺失（assets 中无对应条目或 refId 为空）时，
+        // ImageLayer 构造会提前返回，mBrush 保持默认 NoBrush、纹理从未设置；
+        // 此处若直接解引用 mBrush.mTexture 会读到未初始化指针（实测 0x43b9_00000000，
+        // 非规范地址触发 #GP 崩溃）。改为先校验 brush 类型与位图有效性，
+        // 无效时按空图信息填充，保证渲染树构建流程不中断。
+        const VTexture *texture = nullptr;
+        if (lotDrawable->mBrush.type() == VBrush::Type::Texture) {
+            texture = lotDrawable->mBrush.mTexture;
+        }
+        const bool hasImage = texture && texture->mBitmap.valid();
+        lotDrawable->mCNode->mImageInfo.data = hasImage ? texture->mBitmap.data() : nullptr;
+        lotDrawable->mCNode->mImageInfo.width = hasImage ? int(texture->mBitmap.width()) : 0;
+        lotDrawable->mCNode->mImageInfo.height = hasImage ? int(texture->mBitmap.height()) : 0;
 
         lotDrawable->mCNode->mImageInfo.mMatrix.m11 = combinedMatrix().m_11();
         lotDrawable->mCNode->mImageInfo.mMatrix.m12 = combinedMatrix().m_12();
@@ -249,7 +264,7 @@ void renderer::ImageLayer::buildLayerNode()
 
         // Alpha calculation already combined.
         lotDrawable->mCNode->mImageInfo.mAlpha =
-            uint8_t(lotDrawable->mBrush.mTexture->mAlpha);
+            hasImage ? uint8_t(texture->mAlpha) : 0;
 
         cnodes().push_back(lotDrawable->mCNode.get());
     }

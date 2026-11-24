@@ -44,6 +44,11 @@ class LottieRepeaterProcesser {
 public:
     void visitChildren(model::Group *obj)
     {
+        // 安全修复（栈溢出防护）：正常模型树为 DAG，但畸形输入
+        // （循环预合成引用等）可能使模型图成环；解析层已做环检测断环，
+        // 此处按遍历深度兜底，超限停止下探（防止无限递归爆栈）。
+        if (mDepth >= MAX_TRAVERSAL_DEPTH) return;
+        ++mDepth;
         for (auto i = obj->mChildren.rbegin(); i != obj->mChildren.rend();
              ++i) {
             auto child = (*i);
@@ -75,6 +80,7 @@ public:
             }
             visit(child);
         }
+        --mDepth;
     }
 
     void visit(model::Object *obj)
@@ -89,6 +95,10 @@ public:
             break;
         }
     }
+
+private:
+    static constexpr int MAX_TRAVERSAL_DEPTH = 256;
+    int                  mDepth{0};
 };
 
 class LottieUpdateStatVisitor {
@@ -98,9 +108,14 @@ public:
     explicit LottieUpdateStatVisitor(model::Composition::Stats *s) : stat(s) {}
     void visitChildren(model::Group *obj)
     {
+        // 安全修复（栈溢出防护）：与 LottieRepeaterProcesser 相同
+        // 的深度兜底，防止模型图成环时无限递归。
+        if (mDepth >= MAX_TRAVERSAL_DEPTH) return;
+        ++mDepth;
         for (const auto &child : obj->mChildren) {
             if (child) visit(child);
         }
+        --mDepth;
     }
     void visitLayer(model::Layer *layer)
     {
@@ -144,6 +159,10 @@ public:
             break;
         }
     }
+
+private:
+    static constexpr int MAX_TRAVERSAL_DEPTH = 256;
+    int                  mDepth{0};
 };
 
 void model::Composition::processRepeaterObjects()

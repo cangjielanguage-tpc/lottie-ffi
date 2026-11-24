@@ -39,7 +39,6 @@ private:
     typedef LottieCaches<std::shared_ptr<LottieDataInfo>> CacheType;
     MemoryCache() = default;
     ~MemoryCache();
-    static MemoryCache *memoryInstance_;
     const size_t defaultMaxNumber_{20};
     const int64_t defaultMaxCapacity_{128 * 1024 * 1024};
     size_t maxNumber_{defaultMaxNumber_};

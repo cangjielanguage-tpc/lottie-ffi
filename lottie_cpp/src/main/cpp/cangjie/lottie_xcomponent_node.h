@@ -11,13 +11,17 @@
 #include <arkui/native_node.h>
 #include <arkui/native_type.h>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "hilog/log.h"
 
 namespace LottieTurbo {
 
-class LottieXcomponentNode {
+/* 生命周期安全（2026-11-27 20:39 cppcrash UAF）：animator 帧回调需以 weak_ptr
+   观察本对象，避免回调在对象析构后解引用已释放内存。
+   本类实例统一由 std::make_shared 创建（init.cpp），weak_from_this 有效 */
+class LottieXcomponentNode : public std::enable_shared_from_this<LottieXcomponentNode> {
 public:
     struct CalculatePosition {
         bool keepAspectRatio{true};

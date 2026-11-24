@@ -7,6 +7,8 @@
 
 #include <arkui/native_animate.h>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <string>
 
 #include "hilog/log.h"
@@ -48,7 +50,11 @@ public:
     void UpdateFrameRateRange();
 
     void Init();
-    std::function<void()> FunctionCallBack;
+    /**
+     * @brief 设置帧回调（线程安全：回调可能在 UI 线程触发，设置/清空发生在其它线程）
+     * @param func 帧回调，按值接收
+     */
+    void SetFunctionCallBack(std::function<void()> func);
     void Play();
     void Pause();
     void Stop();
@@ -67,6 +73,10 @@ private:
 
     ArkUI_ExpectedFrameRateRange frameRateRange_{.min = 0, .max = 0, .expected = 0};
     std::atomic<AnimatorStatus> status_{Animator::AnimatorStatus::IDLE};
+    /* 帧回调及保护其读写竞争的互斥量：OnCallBack 在锁内拷贝、锁外调用，
+       避免与 SetFunctionCallBack 的并发赋值构成数据竞争 */
+    std::function<void()> FunctionCallBack;
+    mutable std::mutex callbackMutex_;
     
     /**
      * handle the animator.

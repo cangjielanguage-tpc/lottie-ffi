@@ -1,10 +1,7 @@
-/*
- * Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
- */
-
 package lottie
 
 import ohos.display.*
+import std.collection.ArrayList
 
 
 
@@ -123,11 +120,14 @@ public struct AnimationConfig {
     /* 设置 Xcomponent 的边框圆角 */
     public var radius: Float64
 
-    /* cangjie 端利用 @ohos.animator 和 c 交互，c 端 Animator 对象的指针值。*/
-    public var animator: Int64
+    /* cangjie 端利用 @ohos.animator 和 c 交互，c 端 Animator 对象的指针值。
+       内部字段（包内可见）：由 LottieView 在构造后注入，不作为公共构造参数，
+       防止外部注入任意 Int64 值作为指针经 FFI 传入原生层。*/
+    var animator: Int64
 
-    public var visible: Bool = false
-    public var runOnce: Bool = false
+    /* 以下为内部状态标记（包内可见），由 LottieView 读写，外部赋值无意义且危险 */
+    var visible: Bool = false
+    var runOnce: Bool = false
 
     public init(
         lottieId!: String = "",
@@ -144,8 +144,7 @@ public struct AnimationConfig {
         controller!: LottieController = LottieController(),
         listener!: LottieListener = LottieListener(),
         density!: Float64 = 0.0,
-        setImageAssetDelegate!: Array<(String, String)> = Array<(String, String)>(),
-        animator!: Int64 = 0
+        setImageAssetDelegate!: Array<(String, String)> = Array<(String, String)>()
     ) {
         this.loop = loop
         this.autoplay = autoplay
@@ -162,46 +161,126 @@ public struct AnimationConfig {
         this.setImageAssetDelegate = setImageAssetDelegate
         this.useCache = useCache
         this.radius = radius
-        this.animator = animator
+        this.animator = 0
     }
 
-    func toLottieDataConfig(): LottieDataConfig {
+    /*
+     * 生成 FFI 调用所需的 LottieDataConfig。
+     * 返回 LottieNativeConfig（额外携带原始数组句柄与数组本身）：C 侧在
+     * FFI 调用期间会把全部 CString 拷贝为 std::string，调用返回后调用方
+     * 必须调用 freeLottieDataConfig 释放本次分配的原生资源（否则每次调用
+     * 泄漏 4+2×N 个 CString 及数组 pin）。
+     * 注：不能以元组返回（仓颉元组成员不允许为 @C struct）。
+     */
+    func toLottieDataConfig(): LottieNativeConfig {
         unsafe {
             let segment: VArray<Float64, $2> = [this.initialSegment[0], this.initialSegment[1]]
 
             let len: Int64 = this.setImageAssetDelegate.size
+            // 已分配 CString 的收集表：构造中途抛异常（如分配失败）时在 catch 中统一释放，
+            // 避免半构造状态泄漏原生字符串（Array 定长无 append，收集表用 ArrayList）
+            var allocated: ArrayList<CString> = ArrayList<CString>()
             let segments: Array<ImageAssetDelegate>
-            if (len > 0) {
-                let item1: CString = LibC.mallocCString(this.setImageAssetDelegate[0][0])
-                let item2: CString = LibC.mallocCString(this.setImageAssetDelegate[0][1])
-                let empty_item: ImageAssetDelegate = ImageAssetDelegate(item1, item2)
-                segments = Array<ImageAssetDelegate>(len, repeat: empty_item)
-                for (i in 1..len) {
-                    let res: (String, String) = this.setImageAssetDelegate[i]
-                    segments[i] = ImageAssetDelegate(LibC.mallocCString(res[0]), LibC.mallocCString(res[1]))
+            var handleOpt: Option<CPointerHandle<ImageAssetDelegate>> = None
+            try {
+                if (len > 0) {
+                    let item1: CString = LibC.mallocCString(this.setImageAssetDelegate[0][0])
+                    allocated.add(item1)
+                    let item2: CString = LibC.mallocCString(this.setImageAssetDelegate[0][1])
+                    allocated.add(item2)
+                    let empty_item: ImageAssetDelegate = ImageAssetDelegate(item1, item2)
+                    segments = Array<ImageAssetDelegate>(len, repeat: empty_item)
+                    for (i in 1..len) {
+                        let res: (String, String) = this.setImageAssetDelegate[i]
+                        let res0: CString = LibC.mallocCString(res[0])
+                        allocated.add(res0)
+                        let res1: CString = LibC.mallocCString(res[1])
+                        allocated.add(res1)
+                        segments[i] = ImageAssetDelegate(res0, res1)
+                    }
+                } else {
+                    segments = Array<ImageAssetDelegate>()
                 }
-            } else {
-                segments = Array<ImageAssetDelegate>()
+                let lottieIdStr: CString = LibC.mallocCString(this.lottieId)
+                allocated.add(lottieIdStr)
+                let pathStr: CString = LibC.mallocCString(this.path)
+                allocated.add(pathStr)
+                let animationDataStr: CString = LibC.mallocCString(this.animationData)
+                allocated.add(animationDataStr)
+                let contentModeStr: CString = LibC.mallocCString(this.contentMode)
+                allocated.add(contentModeStr)
+                let handleSegments: CPointerHandle<ImageAssetDelegate> = acquireArrayRawData(segments)
+                handleOpt = Some(handleSegments)
+                // 此后的 LottieDataConfig/LottieNativeConfig 构造均为纯成员赋值（无原生分配），
+                // 不会抛异常；成功返回后所有权移交调用方（由 freeLottieDataConfig 释放）
+                let config = LottieDataConfig(
+                    lottieId: lottieIdStr,
+                    loop: this.loop,
+                    autoplay: this.autoplay,
+                    autoSkip: this.autoSkip,
+                    path: pathStr,
+                    animationData: animationDataStr,
+                    initialSegment: segment,
+                    contentMode: contentModeStr,
+                    frameRate: this.frameRate,
+                    listener: LottieListenerConfig(this.listener),
+                    density: this.density,
+                    controller: this.controller.getPtr(),
+                    setImageAssetDelegate: handleSegments.pointer,
+                    setImageAssetDelegateSize: len,
+                    useCache: this.useCache,
+                    animator: this.animator
+                )
+                return LottieNativeConfig(config, handleSegments, segments)
+            } catch (e: Exception) {
+                // 构造中途失败：释放已分配的原生字符串后重新抛出，避免半构造泄漏
+                for (s in allocated) {
+                    LibC.free(s)
+                }
+                // 数组句柄（pin）同样必须释放（评审 #7）：后续构造当前虽为纯赋值不抛异常，
+                // 但该契约不能只靠注释维持——构造逻辑一旦加入可抛出操作即产生句柄泄漏
+                if (let Some(h) <- handleOpt) {
+                    releaseArrayRawData(h)
+                }
+                throw e
             }
-            let handleSegments: CPointerHandle<ImageAssetDelegate> = acquireArrayRawData(segments)
-            return LottieDataConfig(
-                lottieId: LibC.mallocCString(this.lottieId),
-                loop: this.loop,
-                autoplay: this.autoplay,
-                autoSkip: this.autoSkip,
-                path: LibC.mallocCString(this.path),
-                animationData: LibC.mallocCString(this.animationData),
-                initialSegment: segment,
-                contentMode: LibC.mallocCString(this.contentMode),
-                frameRate: this.frameRate,
-                listener: LottieListenerConfig(this.listener),
-                density: this.density,
-                controller: this.controller.getPtr(),
-                setImageAssetDelegate: handleSegments.pointer,
-                setImageAssetDelegateSize: len,
-                useCache: this.useCache,
-                animator: this.animator
-            )
+        }
+    }
+}
+
+/*
+ * toLottieDataConfig 的返回值容器（FFI 所需的 @C 配置结构体、数组句柄
+ * 与数组本身）。元组成员不允许为 @C struct，故使用 class 封装。
+ */
+class LottieNativeConfig {
+    let config: LottieDataConfig
+    let handleSegments: CPointerHandle<ImageAssetDelegate>
+    let segments: Array<ImageAssetDelegate>
+
+    init(config: LottieDataConfig, handleSegments: CPointerHandle<ImageAssetDelegate>,
+        segments: Array<ImageAssetDelegate>) {
+        this.config = config
+        this.handleSegments = handleSegments
+        this.segments = segments
+    }
+}
+
+/*
+ * 释放 toLottieDataConfig 产生的原生资源。
+ * 前置条件：对应的 FFI 调用（cj_LottieView_createNativeRoot /
+ * cj_LottieController_reload 等）已经同步返回，C 侧拷贝已完成。
+ */
+func freeLottieDataConfig(c_config: LottieDataConfig, handle: CPointerHandle<ImageAssetDelegate>,
+    segments: Array<ImageAssetDelegate>): Unit {
+    unsafe {
+        LibC.free(c_config.lottieId)
+        LibC.free(c_config.path)
+        LibC.free(c_config.animationData)
+        LibC.free(c_config.contentMode)
+        releaseArrayRawData(handle)
+        for (seg in segments) {
+            LibC.free(seg.refId)
+            LibC.free(seg.fileName)
         }
     }
 }
@@ -226,9 +305,18 @@ public func getUniqueId(): String {
 func createNativeRoot(lottieId: String, config: AnimationConfig): Unit {
     unsafe {
         let id: CString = LibC.mallocCString(lottieId)
-        let c_config: LottieDataConfig = config.toLottieDataConfig()
-        cj_LottieView_createNativeRoot(id, c_config)
-        LibC.free(id)
+        try {
+            let nativeConfig = config.toLottieDataConfig()
+            try {
+                cj_LottieView_createNativeRoot(id, nativeConfig.config)
+            } finally {
+                // FFI 调用已同步返回，C 侧拷贝完成；任何退出路径都释放本次分配的原生资源
+                freeLottieDataConfig(nativeConfig.config, nativeConfig.handleSegments, nativeConfig.segments)
+            }
+        } finally {
+            // 任何退出路径（异常/提前返回）都释放 mallocCString 分配的原生字符串
+            LibC.free(id)
+        }
     }
 }
 

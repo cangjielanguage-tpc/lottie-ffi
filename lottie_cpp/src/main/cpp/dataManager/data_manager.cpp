@@ -26,7 +26,7 @@ namespace LottieTurbo {
 
 DataManager::~DataManager()
 {
-    player.reset();
+    SetPlayer(nullptr);
 }
 
 void DataManager::InitRect(int32_t width, int32_t height)
@@ -84,6 +84,13 @@ void DataManager::UpdataImageAssets(std::shared_ptr<rlottie::internal::model::Co
 
 bool DataManager::InitFromJson(std::string json)
 {
+    // JSON 文本总长上限（issue #79）：文件/缓存/zip 各读取路径均已按 MAX_JSON_SIZE_BYTES
+    // 设限，此处补上「直接传入 JSON 文本」这条入口，避免超长字符串进入解析与占位分配
+    if (json.size() > MAX_JSON_SIZE_BYTES) {
+        DRAWING_LOGE("DataManager::InitFromJson: json size (%{public}zu) exceeds limit (%{public}zu)",
+                     json.size(), static_cast<size_t>(MAX_JSON_SIZE_BYTES));
+        return false;
+    }
     //[nm 少了空格定位]----------------
     //json.erase(std::remove_if(json.begin(), json.end(), ::isspace), json.end()); // 去除前后空格
     HITRACE("Lottie::Format Json", FormatJson((uint8_t *)&json[0], json.size()));
@@ -92,11 +99,14 @@ bool DataManager::InitFromJson(std::string json)
         std::string jsonData = std::move(json);
         auto composition = rlottie::Animation::loadCompositionFromData(std::move(jsonData), path_);
         UpdataImageAssets(composition);
-        player = rlottie::Animation::loadAnimationFromComposition(composition);
-        if (player == nullptr) {
+        // 写入统一经 SetPlayer 原子发布（评审 #1/#83）：局部变量先完成判空，
+        // 成功后一次性原子替换，渲染线程的旧快照生命周期由引用计数保障
+        std::shared_ptr<rlottie::Animation> newPlayer = rlottie::Animation::loadAnimationFromComposition(composition);
+        if (newPlayer == nullptr) {
             return false;
         }
-        this->SetTotalFrames(static_cast<uint32_t>(player->totalFrame()));
+        this->SetTotalFrames(static_cast<uint32_t>(newPlayer->totalFrame()));
+        SetPlayer(std::move(newPlayer));
         return true;
     }
     return false;
@@ -117,11 +127,13 @@ bool DataManager::InitFromFile(std::string path)
     std::string jsonData(reinterpret_cast<char *>(data.first.get()), data.second);
     auto composition = rlottie::Animation::loadCompositionFromData(std::move(jsonData), path_, ptr->GetResourcePath());
     UpdataImageAssets(composition);
-    player = rlottie::Animation::loadAnimationFromComposition(composition);
-    if (player == nullptr) {
+    // 同上：原子发布写路径（评审 #1/#83）
+    std::shared_ptr<rlottie::Animation> newPlayer = rlottie::Animation::loadAnimationFromComposition(composition);
+    if (newPlayer == nullptr) {
         return false;
     }
-    this->SetTotalFrames(static_cast<uint32_t>(player->totalFrame()));
+    this->SetTotalFrames(static_cast<uint32_t>(newPlayer->totalFrame()));
+    SetPlayer(std::move(newPlayer));
     return true;
 }
 
@@ -140,11 +152,13 @@ bool DataManager::InitFromFile(Resource resource)
     std::string jsonData(reinterpret_cast<char *>(data.first.get()), data.second);
     auto composition = rlottie::Animation::loadCompositionFromData(std::move(jsonData), path_, ptr->GetResourcePath());
     UpdataImageAssets(composition);
-    player = rlottie::Animation::loadAnimationFromComposition(composition);
-    if (player == nullptr) {
+    // 同上：原子发布写路径（评审 #1/#83）
+    std::shared_ptr<rlottie::Animation> newPlayer = rlottie::Animation::loadAnimationFromComposition(composition);
+    if (newPlayer == nullptr) {
         return false;
     }
-    this->SetTotalFrames(static_cast<uint32_t>(player->totalFrame()));
+    this->SetTotalFrames(static_cast<uint32_t>(newPlayer->totalFrame()));
+    SetPlayer(std::move(newPlayer));
     return true;
 }
 
@@ -155,10 +169,12 @@ void DataManager::SetTotalFrames(const uint32_t &totalFrames)
 
 void DataManager::GetSize(size_t &width, size_t &height)
 {
-    if (player == nullptr) {
+    // 跨线程读取统一走原子快照（GetSize 可被 UI/渲染线程调用）
+    std::shared_ptr<rlottie::Animation> playerSnapshot = GetPlayer();
+    if (playerSnapshot == nullptr) {
         return;
     }
-    player->size(width, height);
+    playerSnapshot->size(width, height);
 }
 
 const std::string DataManager::GetFilePath() const
@@ -204,15 +220,19 @@ static bool IsDestData(uint8_t *data, uint64_t i)
 /*
  * 用于判断当前数据是否正确，正常数据是从data[i]到data[j],期间不会有{和}字符，如果有就不正常
  */
-static bool IsCorrectData(uint8_t *data, uint64_t &i)
+static bool IsCorrectData(uint8_t *data, uint64_t &i, uint64_t length)
 {
     bool ret = true;
-    while (data[i] != ',') {
+    while (i < length && data[i] != ',') {
         if (data[i] == '}' || data[i] == '{') {
             ret = false;
             break;
         }
         i++;
+    }
+    if (i >= length) {
+        // 未找到','即到达缓冲区末尾，视为异常数据，避免越界读取
+        ret = false;
     }
     return ret;
 }
@@ -252,6 +272,11 @@ static void AdjustPosionForTY(uint8_t *data, uint64_t length)
 
     for (uint64_t i = 0; i < length - dstMaxSize; i++) {
         if (data[i] == '{') {
+            if (pointer >= static_cast<int>(stackDepth) - 1) {
+                // 嵌套深度超出栈容量，中止位置调整（评审 #16）：此前已完成的调整保留，
+                // 但仅移动属性位置不改变语法结构，JSON 仍完整有效，不影响后续解析；避免栈越界写入
+                return;
+            }
             stack[++pointer] = i;
         } else if (data[i] == '}') {
             pointer--;
@@ -260,7 +285,7 @@ static void AdjustPosionForTY(uint8_t *data, uint64_t length)
             }
         } else if (IsDestData(data, i)) {
             uint64_t j = i + dstMaxSize - 1;
-            if (!IsCorrectData(data, j)) {
+            if (!IsCorrectData(data, j, length)) {
                 continue;
             }
             if (pointer >= 0) {

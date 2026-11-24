@@ -443,9 +443,24 @@ void renderer::Layer::update(float frameNumber, const VMatrix &parentMatrix,
 
 VMatrix renderer::Layer::matrix(float frameNo) const
 {
-    return mParentLayer
-               ? (mLayerData->matrix(frameNo) * mParentLayer->matrix(frameNo))
-               : mLayerData->matrix(frameNo);
+    // 安全修复（渲染期 parent 环防护）：恶意/畸形 JSON 可构造 parent 环
+    //（互指 a↔b、自指，见 cuowu/26_layer_parent_cycle.json），
+    // 原递归实现沿环无限自调用爆栈（cppcrash: Layer::matrix+201 帧无限重复，
+    // rsp 压穿线程栈下界）。改为迭代沿 parent 链逐层累计：
+    // 矩阵乘法满足结合律，(m * parentM) * grandM == m * (parentM * grandM)，
+    // 与原递归的乘积序列一致、结果不变；
+    // 链深超限时按链终止处理——即使模型层断环失败也不会崩溃（纵深防御，
+    // 与 CompLayer 构造中的链接期断环构成双重防护）。
+    constexpr int kMaxParentChainDepth = 256;
+    VMatrix m = mLayerData->matrix(frameNo);
+    const renderer::Layer *parent = mParentLayer;
+    int depth = 0;
+    while (parent != nullptr && depth < kMaxParentChainDepth) {
+        m = m * parent->mLayerData->matrix(frameNo);
+        parent = parent->mParentLayer;
+        ++depth;
+    }
+    return m;
 }
 
 bool renderer::Layer::visible() const
@@ -465,21 +480,35 @@ void renderer::Layer::preprocess(const VRect &clip)
     preprocessStage(clip);
 }
 
+// 安全修复（渲染侧兜底）：Precomp 嵌套经 createLayerItem 构造
+// renderer::CompLayer 时按模型树递归展开。解析层已对循环预合成引用做环
+// 检测断环（lottieparser.cpp resolveLayerRefs），此处为纵深防御：万一
+// 其它路径构造出成环模型，限制展开深度，超限层渲染为空而不爆栈。
+// thread_local：构造可能发生在不同工作线程，且需跨递归层保持计数。
+static constexpr int kMaxCompLayerNesting = 64;
+static thread_local int g_compLayerNesting = 0;
+
 renderer::CompLayer::CompLayer(model::Layer *layerModel, VArenaAlloc *allocator)
     : renderer::Layer(layerModel)
 {
-    if (!mLayerData->mChildren.empty())
-        mLayers.reserve(mLayerData->mChildren.size());
+    ++g_compLayerNesting;
+    if (g_compLayerNesting <= kMaxCompLayerNesting) {
+        if (!mLayerData->mChildren.empty())
+            mLayers.reserve(mLayerData->mChildren.size());
 
-    // 1. keep the layer in back-to-front order.
-    // as lottie model keeps the data in front-toback-order.
-    for (auto it = mLayerData->mChildren.crbegin();
-         it != mLayerData->mChildren.rend(); ++it) {
-        auto model = static_cast<model::Layer *>(*it);
-        auto item = createLayerItem(model, allocator);
-        if (item) mLayers.push_back(item);
+        // 1. keep the layer in back-to-front order.
+        // as lottie model keeps the data in front-toback-order.
+        for (auto it = mLayerData->mChildren.crbegin();
+             it != mLayerData->mChildren.rend(); ++it) {
+            // 对标 lottie_turbo-1.0.21 的模型防御：跳过空指针与非 Layer 类型的
+            // 畸形子项，避免对其 static_cast 的未定义行为
+            if (!*it || (*it)->type() != model::Object::Type::Layer) continue;
+            auto model = static_cast<model::Layer *>(*it);
+            auto item = createLayerItem(model, allocator);
+            if (item) mLayers.push_back(item);
+        }
     }
-
+    --g_compLayerNesting;
     // 2. update parent layer
     for (const auto &layer : mLayers) {
         int id = layer->parentId();
@@ -488,6 +517,26 @@ renderer::CompLayer::CompLayer(model::Layer *layerModel, VArenaAlloc *allocator)
                 std::find_if(mLayers.begin(), mLayers.end(),
                              [id](const auto &val) { return val->id() == id; });
             if (search != mLayers.end()) layer->setParentLayer(*search);
+        }
+    }
+
+    // 2.5 安全修复（链接期 parent 环断链）：setParentLayer 按 id 匹配无环检测，
+    // 畸形/恶意 JSON 可构造互指（a↔b）或自指（parent == 自身 id）环，
+    // 成环链会使渲染期矩阵计算永不终止（见 Layer::matrix 与
+    // cuowu/26_layer_parent_cycle.json 的 20:03 cppcrash）。
+    // 检测口径：逐层沿 parent 链走，超过本合成层层数仍未到链尾即必含环
+    //（无环链至多 n-1 条边），断开该层入口（置空）；环上每个成员自身的链
+    // 都呈环状、会被各自命中，全量处理一轮后所有链均为无环链。
+    const size_t maxChainLen = mLayers.size();
+    for (const auto &layer : mLayers) {
+        const renderer::Layer *p = layer->parentLayer();
+        size_t steps = 0;
+        while (p != nullptr && steps <= maxChainLen) {
+            p = p->parentLayer();
+            ++steps;
+        }
+        if (p != nullptr) {
+            layer->setParentLayer(nullptr);
         }
     }
 
@@ -761,7 +810,9 @@ void renderer::ImageLayer::preprocessStage(const VRect &clip)
 
 renderer::DrawableList renderer::ImageLayer::renderList()
 {
-    if (skipRendering()) return {};
+    // 安全修复：图片资源缺失时构造阶段已提前返回、纹理从未初始化，
+    // 此处不再产出 drawable，从源头避免 buildLayerNode 访问未初始化纹理
+    if (skipRendering() || !mLayerData->asset()) return {};
 
     return {&mDrawableList, 1};
 }

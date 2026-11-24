@@ -41,6 +41,9 @@ std::string GeneratorKey(std::string fileName)
     if (errCode == CRYPTO_SUCCESS) {
         const size_t defaultW = 2;
         std::ostringstream oss;
+        // 键格式契约：输出恒为 64 位小写十六进制（SHA256）。
+        // file_cache.cpp 的 IsPlainCacheKey 依赖此格式作为缓存键白名单（路径拼接防穿越），
+        // 若改动摘要算法或输出格式，必须同步调整 IsPlainCacheKey。
         for (int i = 0; i < out.len; ++i) {
             oss << std::setw(defaultW) << std::setfill('0') << std::hex << static_cast<int>(out.data[i]);
         }

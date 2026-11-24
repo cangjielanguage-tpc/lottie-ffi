@@ -22,7 +22,7 @@
   output-type = "dynamic"
   src-dir = "./src/main/cangjie"
   target-dir = ""
-  version = "1.0.2"
+  version = "1.0.3"
   [package.package-configuration]
   [package.scripts]
 

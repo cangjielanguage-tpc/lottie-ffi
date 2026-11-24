@@ -95,7 +95,10 @@ void LottieListener::UnRegisterCallback(LottieEventType eventName)
 void LottieListener::TriggerEvent(LottieEventType eventType)
 {
     auto it = funcMap_.find(eventType);
-    if (it != funcMap_.end()) {
+    // 派发前判空兜底（评审 warning）：InitListenerCallback 注册 FFI 传入的回调
+    //（LottieListenerConfig 各槽位可能为空）、AddEventListener 亦有历史注册入口，
+    // 空回调在此拦截，避免调用空 std::function 抛 bad_function_call 穿透派发链
+    if (it != funcMap_.end() && it->second) {
         it->second();
     }
 }

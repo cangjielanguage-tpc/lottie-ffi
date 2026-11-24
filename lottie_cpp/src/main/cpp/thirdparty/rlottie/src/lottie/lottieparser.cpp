@@ -54,6 +54,8 @@
 // the parse.
 
 #include <array>
+#include <cstdint>
+#include <unordered_set>
 
 #include "lottiemodel.h"
 #include "rapidjson/document.h"
@@ -654,14 +656,101 @@ model::BlendMode LottieParserImpl::getBlendMode()
     return mode;
 }
 
+/*
+ * 安全修复（栈溢出防护）：Precomp 图层引用解析时会把资产图层
+ * 内联进 layer->mChildren（见 resolveLayerRefs）。若资产间存在循环引用
+ * （A→B→A 或自引用），内联后模型图成环；后续 processRepeaterObjects()、
+ * updateStats() 及渲染树构造均按 mChildren 递归遍历且无环检测，会无限
+ * 递归直至栈溢出（实测 SIGSEGV SEGV_ACCERR 写穿栈守护页）。
+ * 处理：内联前在「资产依赖图」（资产 → 其 Precomp 图层 refId → 资产）上
+ * 做三色 DFS，检出所有位于环上的资产；引用环上资产的 Precomp 图层跳过
+ * 内联（mChildren 保持为空，该层渲染为空），从根上断开全部环。
+ * 合法的 DAG 共享引用（多图层复用同一非环资产）不受影响。
+ */
+static void collectCyclicPrecompAssets(model::Composition *comp,
+                                       std::unordered_set<std::string> &cyclic)
+{
+    enum class Mark : uint8_t { White, Gray, Black };
+    std::unordered_map<std::string, Mark> mark;
+
+    // 迭代式三色 DFS（评审：原递归 visit 无深度上限——恶意 JSON 构造数万级
+    // 无环 precomp 资产链（assets[0]→assets[1]→…→assets[N]）时不触发环检测
+    // 提前返回，而是沿链递归 N 层直至栈溢出；128MB 输入上限足以容纳 5~10 万
+    // 级此类小资产）。同类遍历 processRepeaterObjects()/updateStats() 以
+    // MAX_TRAVERSAL_DEPTH=256 截断，本处改显式帧栈彻底消除递归深度风险：
+    // 栈深上限 = 资产依赖图最长简单路径，帧约 24B/层，深度仅受堆内存约束
+    //（三色标记保证每个资产至多入栈一次，总量 = 资产数，输入上限内有界）。
+    // 帧的 (id, asset) 指向 map 节点与 Asset 对象，生命周期贯穿整个 DFS，稳定
+    struct Frame {
+        const std::string *id;
+        model::Asset *asset;
+        size_t next;
+    };
+    std::vector<Frame> stack;
+
+    // 进入节点（对应原递归 visit 的入序）：Black 已处理跳过；非资产 id 置
+    // Black（悬空 refId，无邻接）；命中 Gray（在当前 DFS 栈中）→ 该节点到
+    // 栈顶构成环，全部标记；否则置 Gray 入栈
+    auto enter = [&](const std::string &id) {
+        auto mIt = mark.find(id);
+        if (mIt != mark.end() && mIt->second == Mark::Black) {
+            return;
+        }
+        auto search = comp->mAssets.find(id);
+        if (search == comp->mAssets.end()) {
+            mark[id] = Mark::Black;
+            return;
+        }
+        if (mIt != mark.end() && mIt->second == Mark::Gray) {
+            for (size_t i = stack.size(); i > 0; --i) {
+                cyclic.insert(*stack[i - 1].id);
+                if (*stack[i - 1].id == id) break;
+            }
+            return;
+        }
+        mark[id] = Mark::Gray;
+        stack.push_back({&id, search->second, 0});
+    };
+
+    for (const auto &asset : comp->mAssets) {
+        enter(asset.first);
+        while (!stack.empty()) {
+            // 注意：enter 可能 push_back 触发 vector 扩容，top 引用每轮循环
+            // 重新获取，不得跨 enter 调用持有
+            auto &top = stack.back();
+            auto &layers = top.asset->mLayers;
+            if (top.next >= layers.size()) {
+                // 子图层访问完毕：出栈置黑（对应原递归的返回路径）
+                mark[*top.id] = Mark::Black;
+                stack.pop_back();
+                continue;
+            }
+            auto child = static_cast<model::Layer *>(layers[top.next++]);
+            if (child->mLayerType == model::Layer::Type::Precomp) {
+                enter(child->extra()->mPreCompRefId);
+            }
+        }
+    }
+}
+
 void LottieParserImpl::resolveLayerRefs()
 {
+    std::unordered_set<std::string> cyclicAssets;
+    collectCyclicPrecompAssets(compRef, cyclicAssets);
+
     for (const auto &layer : mLayersToUpdate) {
         auto search = compRef->mAssets.find(layer->extra()->mPreCompRefId);
         if (search != compRef->mAssets.end()) {
             if (layer->mLayerType == model::Layer::Type::Image) {
                 layer->extra()->mAsset = search->second;
             } else if (layer->mLayerType == model::Layer::Type::Precomp) {
+                if (cyclicAssets.find(layer->extra()->mPreCompRefId) !=
+                    cyclicAssets.end()) {
+                    vWarning << "Cyclic precomp reference detected, skip "
+                                "composition expansion, refId: "
+                             << layer->extra()->mPreCompRefId.c_str();
+                    continue;
+                }
                 layer->mChildren = search->second->mLayers;
                 layer->setStatic(layer->isStatic() &&
                                  search->second->isStatic());

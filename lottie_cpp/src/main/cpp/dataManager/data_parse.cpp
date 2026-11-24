@@ -19,6 +19,7 @@
 #include "cache/generator_key.h"
 #include "cache/memory_cache.h"
 #include "common/common.h"
+#include "common/number_constant.h"
 #include "rlottie/src/lottie/zip/zip.h"
 #include <filesystem>
 #include <resourcemanager/ohresmgr.h>
@@ -73,9 +74,57 @@ bool JsonData::SaveDataToMemory()
     return true;
 }
 
+// MAX_JSON_SIZE_BYTES 已上移至 common/number_constant.h（缓存读取路径共用，issue #79）
+
+/*
+ * 预扫描 zip 流中全部条目的声明尺寸，存在超过分配上限的条目时返回 true。
+ * zip_stream_extract 会把所有条目落盘解压，仅靠 ExtractJsonFromZip 内的尺寸检查
+ * 拦不住超大条目对磁盘的消耗，须在落盘之前拒绝（评审意见 #2，issue #79）。
+ * 防护覆盖两类 zip 炸弹：单条目超限（>128MB），以及多条目总量超限
+ * （如 100×100MB：单条目均通过但解压总量可写满磁盘，须累计声明尺寸做总预算）。
+ */
+static bool HasOversizedZipEntry(const uint8_t *data, uint64_t size)
+{
+    ::zip_t *zip = ::zip_stream_open(reinterpret_cast<const char *>(data), size, 0, 'r');
+    if (zip == nullptr) {
+        // 无法解析的流交由后续正常解析路径报错，不在此处拦截
+        return false;
+    }
+    bool oversize = false;
+    const int total = ::zip_entries_total(zip);
+    // 条目数上限与总解压预算（评审 #2/#30：单条目限制不足以防多条目炸弹；
+    // 预算常量与 JSON 单条目上限解耦，见 common/number_constant.h）
+    if (total > MAX_ZIP_ENTRY_COUNT) {
+        oversize = true;
+    } else {
+        uint64_t totalUncompressed = 0;
+        for (int i = 0; i < total; i++) {
+            if (::zip_entry_openbyindex(zip, i) < 0) {
+                continue;
+            }
+            const uint64_t entrySize = ::zip_entry_size(zip);
+            ::zip_entry_close(zip);
+            // 单条目独立上限 + 累加前防溢出（评审 info）：两个声明尺寸接近 2^63 的畸形条目
+            // 可使 uint64 累加回绕，从而绕过总预算检查（声明尺寸来自不可信 zip 头）
+            if (entrySize > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES ||
+                entrySize > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed) {
+                oversize = true;
+                break;
+            }
+            totalUncompressed += entrySize;
+        }
+    }
+    ::zip_close(zip);
+    return oversize;
+}
+
 bool JsonData::ExtractJsonFromZip(const std::string& tmpPath, uint8_t*& data, uint64_t& bytes)
 {
     ::zip_t *zip = ::zip_stream_open((char *)jsonData_.get(), size_, 0, 'r');
+    if (zip == nullptr) {
+        // 打开失败直接返回，避免 zip_entries_total(nullptr) 空指针解引用
+        return false;
+    }
     int total = ::zip_entries_total(zip);
     bool flag = false;
 
@@ -93,18 +142,29 @@ bool JsonData::ExtractJsonFromZip(const std::string& tmpPath, uint8_t*& data, ui
             continue;
         }
         size_t size = ::zip_entry_size(zip);
-        data = new uint8_t[sizeof(uint8_t) * size];
-        if (data != nullptr) {
-            bytes = ::zip_entry_read(zip, (void **)&data, &size);
-            int index = name.find_last_of("/");
-            resourcePath_ = tmpPath;
-            int i;
-            for (i = 0; i < index; i++) {
-                resourcePath_ += name[i];
-            }
-            if (i >= index) {
-                resourcePath_ += "/";
-            }
+        if (size == 0 || size > MAX_JSON_SIZE_BYTES) {
+            // 空条目或声明尺寸超上限（zip 炸弹防护），先复位 entry 状态再跳过该条目
+            ::zip_entry_close(zip);
+            continue;
+        }
+        // zip_entry_read 由库内部分配缓冲区（miniz 的 MZ_MALLOC），
+        // 返回的 data 必须用 free 释放；此处不得预分配 new[]，否则分配器错配
+        ssize_t bytesRead = ::zip_entry_read(zip, (void **)&data, &size);
+        if (bytesRead < 0 || data == nullptr) {
+            // 解包失败，先复位 entry 状态再尝试下一个条目（open 后未 close 会污染 miniz 内部状态）
+            bytes = 0;
+            ::zip_entry_close(zip);
+            continue;
+        }
+        bytes = static_cast<uint64_t>(bytesRead);
+        int index = name.find_last_of("/");
+        resourcePath_ = tmpPath;
+        int j;
+        for (j = 0; j < index; j++) {
+            resourcePath_ += name[j];
+        }
+        if (j >= index) {
+            resourcePath_ += "/";
         }
         ::zip_entry_close(zip);
         flag = true;
@@ -125,12 +185,18 @@ std::pair<std::shared_ptr<uint8_t>, uint64_t> JsonData::GetData()
     if (CheckIsZipHead(jsonData_) && resourcePath_ == "") {
         std::string tmp = FileCache::GetInstance()->GetTmpDirectoryPath() + key_ + "/";
         if (!FileCache::GetInstance()->IsExistTempDir(tmp)) {
+            // 落盘解压前预扫描全部条目的声明尺寸：超大条目（zip 炸弹）在写盘前拒绝
+            if (HasOversizedZipEntry(jsonData_.get(), size_)) {
+                DRAWING_LOGE("JsonData::GetData: zip entry size exceeds limit, refuse to extract.");
+                return std::pair<std::shared_ptr<uint8_t>, uint64_t>(jsonData_, size_);
+            }
             ::zip_stream_extract((char *)jsonData_.get(), size_, tmp.c_str(), nullptr, nullptr);
         }
         FileCache::GetInstance()->AddTempDir(tmp);
         filePath_ = tmp;
         if (ExtractJsonFromZip(tmp, data, bytes)) {
-            std::shared_ptr<uint8_t> ptr(data, [](uint8_t *data) { delete[] data; });
+            // zip_entry_read 分配的缓冲区由 miniz MZ_MALLOC 创建，必须用 free 释放
+            std::shared_ptr<uint8_t> ptr(data, [](uint8_t *data) { free(data); });
             return std::pair<std::shared_ptr<uint8_t>, uint64_t>(std::move(ptr), bytes);
         }
     }
@@ -200,7 +266,21 @@ bool CommonParse::LoadJsonFromSandbox()
         return false;
     }
 
-    uint8_t *buffer = new uint8_t[(fileStat.st_size + 1) * sizeof(uint8_t)];
+    if (fileStat.st_size <= 0 || static_cast<uint64_t>(fileStat.st_size) > MAX_JSON_SIZE_BYTES) {
+        // 空文件或超过分配上限，避免超大文件导致 bad_alloc 崩溃
+        fclose(fd);
+        fd = nullptr;
+        return false;
+    }
+    // nothrow 分配：失败时不再让 bad_alloc 穿透（对齐本补丁避免分配崩溃的目标），按解析失败处理
+    uint8_t *buffer = new (std::nothrow) uint8_t[(fileStat.st_size + 1) * sizeof(uint8_t)];
+    if (buffer == nullptr) {
+        DRAWING_LOGE("CommonParse::LoadJsonFromSandbox: alloc buffer failed.");
+        // 分配失败路径同样必须释放文件句柄，否则反复触发会耗尽 fd（评审意见 #3）
+        fclose(fd);
+        fd = nullptr;
+        return false;
+    }
     uint64_t length = fread(buffer, sizeof(uint8_t), fileStat.st_size, fd);
     if (fclose(fd) != 0) {
         // 由于文件数据已经读取完成，即使关闭失败也不影响后续逻辑，所以记录错误并继续执行是合理的
@@ -244,7 +324,14 @@ bool CommonParse::LoadJsonFromNetwork()
         if (!data || !data->body.buffer || data->body.length == 0) {
             return;
         }
-        uint8_t *buffer = new uint8_t[data->body.length];
+        if (data->body.length > MAX_JSON_SIZE_BYTES) {
+            // 响应体超过分配上限，放弃本次下载，避免 bad_alloc 崩溃
+            DRAWING_LOGE("CommonParse::LoadJsonFromNetwork: response body too large (%{public}llu)",
+                static_cast<unsigned long long>(data->body.length));
+            return;
+        }
+        // nothrow 分配：失败时不让 bad_alloc 穿透 RCP 回调线程，直接放弃本次下载
+        uint8_t *buffer = new (std::nothrow) uint8_t[data->body.length];
         if (!buffer) {
             return;
         }
@@ -305,13 +392,15 @@ ResourceParse::~ResourceParse()
 
 bool ResourceParse::LoadJsonFromResource()
 {
-    ResourceManager_ErrorCode errCode;
+    // errCode 必须初始化：resource_.id != -1 时下方第一个分支被跳过，
+    // 否则会读取未初始化值决定控制流
+    ResourceManager_ErrorCode errCode = ResourceManager_ErrorCode::ERROR_CODE_RES_ID_NOT_FOUND;
     uint8_t *buffer = nullptr;
     uint64_t length = 0;
     if (resourceManager_ == nullptr) {
         return false;
     }
-    
+
     if (resource_.id == -1) {
         errCode = LoadJsonFromOtherModule(&buffer, length);
     }
@@ -392,17 +481,35 @@ FileDownload::~FileDownload()
 bool FileDownload::Start(std::string url, std::function<void(Rcp_Response *)> func)
 {
     CallbackData *callbackData = new CallbackData;
-    callbackData->request = HMS_Rcp_CreateRequest(url.c_str());
-    callbackData->request->method = RCP_METHOD_GET;
-    callbackData->func = func;
     callbackData->promise = new std::promise<std::string>();
+    callbackData->func = func;
+    callbackData->request = HMS_Rcp_CreateRequest(url.c_str());
+    if (callbackData->request == nullptr || rcpSession_ == nullptr) {
+        // 会话或请求创建失败：置位 promise 后入队，避免 Sync() 永久阻塞
+        DRAWING_LOGE("FileDownload::Start: create session/request failed.");
+        try {
+            callbackData->promise->set_value("error");
+        } catch (...) {
+        }
+        queque_.push(callbackData);
+        return false;
+    }
+    callbackData->request->method = RCP_METHOD_GET;
     queque_.push(callbackData);
     // 这里不能使用局部变量，该函数为非阻塞的，考虑将地址给到callbackdata里面，后续等操作完后回收内存
     Rcp_ResponseCallbackObject *cobject = new Rcp_ResponseCallbackObject;
     cobject->callback = ResponseCallback;
     cobject->usrCtx = callbackData;
     callbackData->callbackObject = cobject;
-    HMS_Rcp_Fetch(rcpSession_, callbackData->request, cobject);
+    if (HMS_Rcp_Fetch(rcpSession_, callbackData->request, cobject) != 0) {
+        // 同步失败时回调不会触发，置位 promise 避免 Sync() 永久阻塞
+        DRAWING_LOGE("FileDownload::Start: HMS_Rcp_Fetch failed.");
+        try {
+            callbackData->promise->set_value("error");
+        } catch (...) {
+        }
+        return false;
+    }
     return true;
 }
 
@@ -413,10 +520,19 @@ void FileDownload::ResponseCallback(void *usrCtx, Rcp_Response *response, uint32
         return;
     }
     if (response != nullptr) {
-        callbackData->func(response);
+        try {
+            callbackData->func(response);
+        } catch (...) {
+            // 回调内异常不允许穿透到 RCP 线程（否则 std::terminate）
+            DRAWING_LOGE("FileDownload::ResponseCallback: exception in download callback.");
+        }
         response->destroyResponse(response);
     }
-    callbackData->promise->set_value("ok");
+    try {
+        callbackData->promise->set_value("ok");
+    } catch (...) {
+        // promise 已在同步失败路径被置位，忽略重复置位
+    }
 }
 
 bool FileDownload::Sync()
@@ -425,7 +541,9 @@ bool FileDownload::Sync()
         auto top = queque_.front();
         queque_.pop();
         top->promise->get_future().get();
-        HMS_Rcp_DestroyRequest(top->request);
+        if (top->request != nullptr) {
+            HMS_Rcp_DestroyRequest(top->request);
+        }
         delete top->promise;
         top->promise = nullptr;
 
