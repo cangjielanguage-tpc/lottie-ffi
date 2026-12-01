@@ -9,6 +9,7 @@
 
 #include "lottie_type.h"
 #include "lottie_utils.h"
+#include "cangjie/cj_ffi_export.h"
 
 namespace LottieTurbo {
 
@@ -19,7 +20,7 @@ class UniqueID {
   static uint32_t Next();
 };
 
-CJBytesArray cj_LottieView_uniqueID();
+CJ_FFI_API CJBytesArray cj_LottieView_uniqueID();
 
 }
 }

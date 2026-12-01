@@ -92,10 +92,26 @@ void Animator::Init()
 
 // 设置animator 帧回调
 //只能用 ohos.animator（动画） 中的 prop onFrame: (Float64) -> Unit （接收到帧时回调）替代。
+void Animator::SetFunctionCallBack(std::function<void()> func)
+{
+    std::lock_guard<std::mutex> lock(callbackMutex_);
+    FunctionCallBack = std::move(func);
+}
+
 void Animator::OnCallBack()
 {
-    if (FunctionCallBack != nullptr) {
-        FunctionCallBack();
+    // 已停止/结束的 animator 不再派发帧回调：Stop() 之后仍可能有在途帧回调到达
+    if (status_ == AnimatorStatus::STOP || status_ == AnimatorStatus::END) {
+        return;
+    }
+    // 锁内拷贝、锁外调用：既消除与 SetFunctionCallBack 的竞争，也避免持锁回调
+    std::function<void()> callback;
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex_);
+        callback = FunctionCallBack;
+    }
+    if (callback) {
+        callback();
     }
 }
 

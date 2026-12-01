@@ -82,10 +82,21 @@ target_link_libraries(lottie_cpp PUBLIC libace_napi.z.so
 
 add_compile_definitions(LOTTIE_LOGGING_SUPPORT)
 
+# 栈溢出加固：栈保护 + 运行时缓冲区检查（对 AdjustPosionForTY 类栈扫描是纵深兜底）
+# 两项加固统一为 target 级 PRIVATE 作用域
+target_compile_options(lottie_cpp PRIVATE -fstack-protector-strong)
+
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_compile_definitions(lottie_cpp PUBLIC RELEASE_MODE=1)
     target_compile_options(lottie_cpp PUBLIC -fvisibility=hidden)
     target_link_options(lottie_cpp PUBLIC -s)
+    # _FORTIFY_SOURCE 仅在开启优化（-O1 及以上）的构建下才实际生效，
+    # Debug/无优化构建下不生效且部分工具链会产生编译告警，故仅在优化构建下启用
+    target_compile_definitions(lottie_cpp PRIVATE _FORTIFY_SOURCE=2)
+elseif(CMAKE_BUILD_TYPE MATCHES "RelWithDebInfo|MinSizeRel")
+    # 同为优化构建，_FORTIFY_SOURCE 生效条件相同：按优化标志判断而非精确匹配构建类型名，
+    # 避免使用 RelWithDebInfo 等发布配置时加固静默失效
+    target_compile_definitions(lottie_cpp PRIVATE _FORTIFY_SOURCE=2)
 else()
     target_compile_definitions(lottie_cpp PUBLIC RELEASE_MODE=0)
     target_link_libraries(lottie_cpp PUBLIC libhitrace_ndk.z.so)

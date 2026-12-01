@@ -1,9 +1,9 @@
-/*
- * Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
- */
-
 package lottie
 
+// 跨语言布局契约（评审 info）：本结构必须与 C 侧 CJImageAssetDelegate
+// （lottie_cpp/src/main/cpp/cangjie/lottie_data_config.h，含 static_assert 锁定
+// 两指针成员、16 字节、偏移一致）保持一致——仓颉无 static_assert 机制，
+// 增删字段必须人工同步两侧；布局漂移会导致 C 侧按错误步长读取数组（越界与类型混淆）
 @C
 public struct ImageAssetDelegate {
     public var refId: CString

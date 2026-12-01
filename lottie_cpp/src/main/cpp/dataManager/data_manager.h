@@ -20,6 +20,7 @@
 #include "dataManager/lottie_config_data.h"
 #include "rlottie.h"
 #include <cstdint>
+#include <memory>
 #include <rawfile/raw_dir.h>
 #include <rawfile/raw_file.h>
 #include <rawfile/raw_file_manager.h>
@@ -31,8 +32,30 @@ class DataManager {
 public:
     enum class RenderStatus { IDLE, RENDERING };
     ~DataManager();
-    std::shared_ptr<rlottie::Animation> player{nullptr};
+    /* player 跨线程读写统一经 GetPlayer()/SetPlayer() 原子访问（评审 #1，issue #83）：
+     * Reload（TaskPoolLocal 线程）写、渲染任务/animator 回调/控制入口读，
+     * 普通 shared_ptr 并发读写属数据竞争（UB，判空也不能消除撕裂读窗口）。
+     * 成员已私有化（评审 warning）：语言层面禁止绕过原子接口的直接读写，
+     * 所有访问点必须走下方两个接口，原子纪律不再依赖注释约定。 */
     std::shared_ptr<NativeResourceManager> mNativeResMgr_{nullptr};
+
+    /**
+     * @brief 原子读取 player 快照：锁外/跨线程读取的唯一入口，持有快照期间
+     *        对象生命周期有引用计数保障（即使并发替换/置空，旧对象仍存活）
+     */
+    std::shared_ptr<rlottie::Animation> GetPlayer() const
+    {
+        return std::atomic_load_explicit(&player, std::memory_order_acquire);
+    }
+
+    /**
+     * @brief 原子写入 player（Init/Reload 的写路径统一入口）
+     */
+    void SetPlayer(std::shared_ptr<rlottie::Animation> value)
+    {
+        // 入参按值持有，move 交付省去一次原子引用计数增减，调用方移动语义完整传递
+        std::atomic_store_explicit(&player, std::move(value), std::memory_order_release);
+    }
 
     /**
      * @brief 解析lottie动画
@@ -118,6 +141,12 @@ public:
     void SetVisible(bool visible);
 
 private:
+    /* 注：GetPlayer/SetPlayer 使用 std::atomic_load_explicit / std::atomic_store_explicit
+     * （shared_ptr 自由函数）。C++20 起该重载已废弃、后续标准移除；当前项目为 C++17，
+     * acquire/release 配对语义正确。若后续升级 C++20，改用
+     * std::atomic<std::shared_ptr<rlottie::Animation>> 成员并删除自由函数用法（评审 info）。
+     * 跨线程唯一入口：外部不得直接读写此成员。 */
+    std::shared_ptr<rlottie::Animation> player{nullptr};
     std::string path_{""};
     int32_t width_{0};
     int32_t height_{0};

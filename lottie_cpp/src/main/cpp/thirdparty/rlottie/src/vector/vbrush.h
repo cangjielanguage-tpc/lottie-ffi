@@ -72,7 +72,9 @@ struct VTexture {
 class VBrush {
 public:
     enum class Type { NoBrush, Solid, LinearGradient, RadialGradient, Texture };
-    VBrush():mType(Type::NoBrush),mColor(){};
+    // 安全修复：mColor 仅 4 字节，无法覆盖 8 字节的 union（指针），
+    // 高 32 位会残留未初始化垃圾值；显式置空 mTexture 保证 union 整体归零
+    VBrush():mType(Type::NoBrush),mTexture(nullptr){};
     explicit VBrush(const VColor &color);
     explicit VBrush(const VGradient *gradient);
     explicit VBrush(uint8_t r, uint8_t g, uint8_t b, uint8_t a);

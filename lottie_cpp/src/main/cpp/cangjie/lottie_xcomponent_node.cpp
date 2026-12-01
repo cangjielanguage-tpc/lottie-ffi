@@ -8,6 +8,7 @@
 #include "task_pool/task_pool.h"
 #include <arkui/native_interface.h>
 #include "lottie_listener.h"
+#include <cassert>
 #include <cstdint>
 
 
@@ -26,7 +27,12 @@ LottieXcomponentNode::LottieXcomponentNode(std::string xcomponentId, float radiu
 
 LottieXcomponentNode::~LottieXcomponentNode()
 {
+    // 先置停止标志，再主动停止 animator（幂等）：尽早掐断帧源。
+    // 回调捕获的是 weak_ptr，即使仍有在途帧回调也会因 lock 失败直接返回
     status_ = 1;
+    if (lottieHandler_ && lottieHandler_->animator_) {
+        lottieHandler_->animator_->Stop();
+    }
 }
 
 void LottieXcomponentNode::CreateXcomponentNode(std::string xcomponentId, float radius)
@@ -72,9 +78,30 @@ void LottieXcomponentNode::Init()
         return;
     }
 
-    lottieHandler_->SetRenderCallBack([this]() { this->RenderCurrentFrame(); });
-    lottieHandler_->SetAnimatorCallBack([this]() { this->RenderAndAdvanceFrame(); });
-    lottieHandler_->SetContentModeUpdateCallback([this]() { this->OnUpdateContentMode(); });
+    // 回调一律弱引用捕获自身：animator 帧回调可能在节点析构后仍被触发
+    //（Stop 之后已排队/在途的帧回调不检查状态），裸 this 会解引用已释放内存
+    //（cppcrash 20:39：SIGSEGV@0x30，RenderAndAdvanceFrame 读 lottieHandler_ 得 0x8）
+    // weak_from_this() 生效前提是本对象已被 shared_ptr 持有（enable_shared_from_this）。
+    // 实例统一由 init.cpp 的 make_shared 创建，此处断言拦截未来的 new/栈对象误用路径
+    //（否则所有回调因 lock 失败静默失效、动画永不渲染，极难排查）；
+    // Release 构建下 NDEBUG 使断言为空操作，仅 Debug 留痕（评审 info）
+    assert(weak_from_this().lock() != nullptr);
+    std::weak_ptr<LottieXcomponentNode> weakSelf = weak_from_this();
+    lottieHandler_->SetRenderCallBack([weakSelf]() {
+        if (auto self = weakSelf.lock()) {
+            self->RenderCurrentFrame();
+        }
+    });
+    lottieHandler_->SetAnimatorCallBack([weakSelf]() {
+        if (auto self = weakSelf.lock()) {
+            self->RenderAndAdvanceFrame();
+        }
+    });
+    lottieHandler_->SetContentModeUpdateCallback([weakSelf]() {
+        if (auto self = weakSelf.lock()) {
+            self->OnUpdateContentMode();
+        }
+    });
     LottieManagerMap::getInstance().SetHandleById(lottieHandler_->GetLottieId(), lottieHandler_);
     LottieManagerMap::getInstance().GetRectById(lottieHandler_->GetLottieId(), width, height);
 
@@ -93,7 +120,8 @@ void LottieXcomponentNode::Init()
 
 void LottieXcomponentNode::RenderCurrentFrame()
 {
-    if (!lottieHandler_ || !lottieHandler_->dataManager_ || !lottieHandler_->lottieListener_) {
+    if (!lottieHandler_ || !lottieHandler_->dataManager_ || !lottieHandler_->lottieListener_ ||
+        lottieHandler_->dataManager_->GetPlayer() == nullptr) {
         DRAWING_LOGE("LottieXcomponentNode::RenderCurrentFrame lottieId(%{public}s): Error OnDraw params NULL",
                      !lottieHandler_ ? "" : lottieHandler_->GetLottieId().c_str());
         return;
@@ -135,28 +163,51 @@ void LottieXcomponentNode::ScheduleRenderTask(float absoluteFrameToPlay, int64_t
             return;
         }
 
+        // 渲染任务执行时动画数据可能尚未加载完成或已加载失败（player 为空）：
+        // Reload 失败后 lottieFileTotalFrames_ 保留旧值，RenderCurrentFrame 仍会持续调度本任务，
+        // 必须在执行点判空跳过，否则对空 unique_ptr 调用 renderTree 即空指针崩溃
+        //（cppcrash: SIGSEGV(SEGV_MAPERR)@0x0，rlottie Animation::renderTree 内 d-> 解引用）。
+        // 判空与解引用之间还可能被 Reload 并发替换/置空（TOCTOU，评审 #1/#83）：
+        // 统一经 GetPlayer() 原子取快照，持有期间生命周期由引用计数保障，撕裂读窗口一并消除
+        std::shared_ptr<rlottie::Animation> playerSnapshot =
+            (handler->dataManager_ != nullptr) ? handler->dataManager_->GetPlayer() : nullptr;
+        if (playerSnapshot == nullptr) {
+            // 日志节流：Reload 失败后本任务按帧率持续调度，逐帧打日志会刷屏、
+            // 淹没真实异常，仅首次进入空转状态时留痕
+            if (!handler->MarkPlayerNullLogged()) {
+                DRAWING_LOGE("ScheduleRenderTask lottieId(%{public}s): dataManager or player is null, skip render.",
+                             handler->GetLottieId().c_str());
+            }
+            return;
+        }
+        // player 恢复非空时自愈复位节流标志（评审 info）：复位逻辑收敛在本文件，
+        // 不依赖 Reload/InitializeAnimationParameters 等各加载成功路径跨文件置位，
+        // 任何成功路径发布 player 后，下一帧渲染任务即在此复位，后续失败可再次留痕
+        if (handler->ResetPlayerNullLoggedIfSet()) {
+            DRAWING_LOGD("ScheduleRenderTask lottieId(%{public}s): player recovered, resume render.",
+                         handler->GetLottieId().c_str());
+        }
+
         if (handler->GetPlayState() == LottieHandler::PlayState::STOP ||
             handler->GetPlayState() == LottieHandler::PlayState::PAUSE) {
             handler->SetPlayState(LottieHandler::PlayState::END);
         }
 
-        auto lotLayerNode = handler->dataManager_->player->renderTree(
+        auto lotLayerNode = playerSnapshot->renderTree(
                                 ab, position.width, position.height, position.keepAspectRatio);
         render->RenderTree(handler->GetLottieId(), lotLayerNode, (LottieTurbo::CalculatePosition *)&position);
-
-        auto func = [](LottieListener *listener, LottieEventType type) {
-            if (listener) {
-                listener->TriggerEvent(type);
-            }
-        };
-        auto trigger = new LottieHandler::TriggerData;
-        trigger->func = std::bind(func, handler->lottieListener_.get(), LottieEventType::ON_DRAW_FRAME);
+        // 注：此处原先每帧 new 一个 TriggerData 但从未派发/释放（逐帧泄漏），已移除
     };
     TaskPoolLocal::GetInstance().PushTask(func, lottieHandler_, position_, lottieRender_, absoluteFrameToPlay, current);
 }
 
 void LottieXcomponentNode::RenderAndAdvanceFrame()
 {
+    // 停止标志必须最先判断：原实现位于 lottieHandler_ 解引用之后，
+    // 非首帧路径会先读成员再做状态判断，守护实际失效（cppcrash 20:39 反汇编可见）
+    if (status_) {
+        return;
+    }
     if (firstFrame_) {
         firstFrame_ = false;
     } else if (lottieHandler_ && lottieHandler_->dataManager_) {
@@ -165,17 +216,7 @@ void LottieXcomponentNode::RenderAndAdvanceFrame()
             return;
         }
     }
-    if (status_) {
-        return;
-    }
-    if (lottieHandler_->lottieListener_) {
-        auto func = [](LottieListener *listener, LottieEventType type) {
-            if (listener) {
-                listener->TriggerEvent(type);
-            }
-        };
-        auto trigger = new LottieHandler::TriggerData;
-    }
+    // 注：此处原先存在未判空的 lottieHandler_ 解引用与未使用的 TriggerData 泄漏，已移除该死代码块
 
     if (lottieHandler_ && lottieHandler_->animator_ &&
         (lottieHandler_->animator_->GetStatus() == LottieTurbo::Animator::AnimatorStatus::PLAY ||

@@ -15,6 +15,7 @@
 #include <hilog/log.h>
 
 #include "animator.h"
+#include "cangjie/cj_ffi_export.h"
 
 extern "C" {
 namespace LottieTurbo {
@@ -41,7 +42,7 @@ private:
     std::mutex locker;
 };
 
-int64_t cj_LottieAnimator_createLottieAnimator();
+CJ_FFI_API int64_t cj_LottieAnimator_createLottieAnimator();
 /**
  * handle the animator.
  * state - 0: create - create an Animator.
@@ -50,9 +51,9 @@ int64_t cj_LottieAnimator_createLottieAnimator();
  * state - 3: pause  - Pauses the animation of an animator.
  * state - 4: stop   - Ends the animation of an animator.
  */
-void cj_LottieAnimator_handleAnimator(const int64_t jAnimator, Animator::FuncHandleAnimator callback);
-void cj_LottieAnimator_setAnimatorFrameRate(const int64_t jAnimator, Animator::FuncSetAnimatorFrameRate callback);
-void cj_LottieAnimator_onFrame(const int64_t jAnimator);
+CJ_FFI_API void cj_LottieAnimator_handleAnimator(const int64_t jAnimator, Animator::FuncHandleAnimator callback);
+CJ_FFI_API void cj_LottieAnimator_setAnimatorFrameRate(const int64_t jAnimator, Animator::FuncSetAnimatorFrameRate callback);
+CJ_FFI_API void cj_LottieAnimator_onFrame(const int64_t jAnimator);
 
 };
 };

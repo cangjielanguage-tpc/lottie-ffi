@@ -131,8 +131,13 @@ void cj_LottieController_onSurfaceChanged(const int64_t jView, const int64_t sur
     view->setSurfaceWidth(surfaceWidth);
     view->setSurfaceHeight(surfaceHeight);
 
+    std::shared_ptr<LottieXcomponentNode> lxnode = view->getLottieXcomponentNode();
+    if (!lxnode) {
+        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, "cj_LottieController_onSurfaceChanged", "get the LottieXcomponentNode is None.");
+        return;
+    }
     OHNativeWindow *window = view->getWindow();
-    view->getLottieXcomponentNode()->OnSurfaceChanged(window, view->getLottieId(), surfaceWidth, surfaceHeight);
+    lxnode->OnSurfaceChanged(window, view->getLottieId(), surfaceWidth, surfaceHeight);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -843,7 +848,7 @@ void cj_LottieController_reload(const int64_t ptr, LottieDataConfig config)
 
 void cj_LottieController_release(const int64_t ptr)
 {
-    if (ptr == 0) {
+    if (ptr <= 0) {
         OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, "[CJLottieController]", "Pointer is null");
         return;
     }

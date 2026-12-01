@@ -36,10 +36,10 @@ public struct AnimationConfig {
      * @example path: path: "/data/storage/el1/bundle/entry/resources/xxx/xxxx.json"
      * @example path: path: json 文件的 uri 下载链接
      */
-    var path: String
+    let path: String
 
     /* json 格式的动画数据, 仅限 json 字符串格式，优先级高于 path */
-    var animationData: String
+    let animationData: String
     
     /**
      * 是否循环播放/循环次数
@@ -47,10 +47,10 @@ public struct AnimationConfig {
      */
     var loop: Int64
 
-    /* 是否自动播放 */
+    /* 是否自动播放，默认 true */
     var autoplay: Bool
 
-    /* 初始化动画资源播放时的整体帧范围:[1-60] */
+    /* 初始化动画资源播放时的整体帧范围[1-60]；两值相等时该配置不生效 */
     var initialSegment: (Float64, Float64)
     
     /* 动画填充模式，取值 Fill,Cover,Top,Bottom,Contain  */
@@ -68,13 +68,104 @@ public struct AnimationConfig {
     /* 控制动画操作，通过 LottieController()创建 */
     var controller: LottieController
 
-    /* 监听事件，通过new LottieListener()创建 */
-    var listener: Option<LottieListener>
+    /* 监听事件，通过 new LottieListener() 创建 */
+    let listener: LottieListener
     
     /* 设置Assets资源替换功能，[图片资源id，base64/uri] */
-    var setImageAssetDelegate: Array<(String, String)>
+    let setImageAssetDelegate: Array<(String, String)>
+
+    /* XComponent 边框圆角半径（px），默认 0.0，由 LottieView 透传 */
+    var radius: Float64
+
+    /* 内部使用：当前设备屏幕密度，由 LottieView 在 aboutToAppear 中自动填充 */
+    let density: Float64
+
+    /* internal（包内可见）：@ohos.animator 原生对象指针值，由 LottieView 构造后自动注入，
+       不作为公共构造参数，外部不可访问 */
+    var animator: Int64
+
+    /* internal（包内可见）：动画可见性标记 */
+    var visible: Bool
+
+    /* internal（包内可见）：防止 LottieView aboutToAppear 重复初始化的标记 */
+    var runOnce: Bool
+
+    /**
+     * 构造动画配置，全部参数均为命名参数且带默认值
+     */
+    public init(
+        lottieId!: String = "",
+        path!: String = "",
+        radius!: Float64 = 0.0,
+        animationData!: String = "",
+        loop!: Int64 = -1,
+        autoplay!: Bool = true,
+        initialSegment!: (Float64, Float64) = (0.0, 0.0),
+        contentMode!: String = "Contain",
+        frameRate!: UInt8 = 30,
+        useCache!: Bool = true,
+        autoSkip!: Bool = true,
+        controller!: LottieController = LottieController(),
+        listener!: LottieListener = LottieListener(),
+        density!: Float64 = 0.0,
+        setImageAssetDelegate!: Array<(String, String)> = Array<(String, String)>()
+    )
 }
 ```
+
+
+### 1.3 LottieListener 监听事件
+
+```cangjie
+public class LottieListener {
+
+    /**
+     * 构造监听器，全部回调参数均可选（缺省为空实现）
+     */
+    public init(
+        onDrawFrame!: CFunc<() -> Unit> = { => return () },      /* 每帧绘制回调 */
+        onEnterFrame!: CFunc<() -> Unit> = { => return () },     /* 进入每帧回调 */
+        onLoopComplete!: CFunc<() -> Unit> = { => return () },   /* 单次循环播放结束回调 */
+        onComplete!: CFunc<() -> Unit> = { => return () },       /* 动画播放完成回调 */
+        onSegmentStart!: CFunc<() -> Unit> = { => return () },   /* 播放片段开始回调 */
+        onDestroy!: CFunc<() -> Unit> = { => return () },        /* 动画销毁回调 */
+        onConfigReady!: CFunc<() -> Unit> = { => return () },    /* 配置就绪回调 */
+        onDataReady!: CFunc<() -> Unit> = { => return () },      /* 动画数据就绪回调 */
+        onDOMLoaded!: CFunc<() -> Unit> = { => return () },      /* DOM 加载完成回调 */
+        onDataFailed!: CFunc<() -> Unit> = { => return () },     /* 动画数据加载失败回调 */
+        onLoadedImages!: CFunc<() -> Unit> = { => return () }    /* 图片资源加载完成回调 */
+    )
+}
+```
+
+### 1.4 ContentFIllMode 枚举与 getUniqueId
+
+```cangjie
+/* 动画填充模式枚举（contentMode 的取值来源） */
+public enum ContentFIllMode <: Equatable<ContentFIllMode> {
+    | Fill
+    | Top
+    | Cover
+    | Bottom
+    | Contain
+
+    public operator func ==(rhs: ContentFIllMode): Bool
+    public operator func !=(rhs: ContentFIllMode): Bool
+}
+
+/* 获取全局唯一动画 id；lottieId 为空时由 LottieView 在 aboutToAppear 中自动调用 */
+public func getUniqueId(): String
+```
+
+> 注：枚举名 `ContentFIllMode` 的「FIll」为源码现状拼写（双大写 I），此处如实记录。
+> 计划在下一个大版本更正为 `ContentFillMode`；届时旧名保留一个版本并以 `@Deprecated` 标注，
+> 迁移方式：将类型引用直接替换为 `ContentFillMode`（枚举成员名不变）。
+
+> **API 稳定性说明**：本文档字段的可变性/可选性均如实对应源码现状——
+> `path`、`animationData`、`setImageAssetDelegate` 为 `let`（初始化后不可赋值），
+> `listener` 为非可选 `let listener: LottieListener`。
+> 若从早期版本升级且存在对这些字段的赋值代码，需改为通过 `AnimationConfig` 构造参数传入
+> （`listener` 使用 `LottieListener()` 传入空回调实现即可），赋值语句需删除。
 
 
 ## 2 LottieController 单个动画控制器
@@ -82,24 +173,39 @@ public struct AnimationConfig {
 ### 2.1 LottieController Class API Description
 
 ```cangjie
-public class LottieController {
+public class LottieController <: XComponentController {
 
     /**
      * LottieController 的构造方法
      */
     public init() 
     
+    /* internal（包内可见）：获取原生 CJLottieController 对象指针值，外部不可调用 */
+    func getPtr(): Int64
+
+    /* internal（包内可见）：获取原生 Animator 对象指针值，外部不可调用 */
+    func getAnimatorPtr(): Int64
+
     /* 控制动画唯一id */
     public mut prop lottieId: String
-    
+
+    /* internal（包内可见）：lottieId 更新标记，用于驱动视图刷新 */
+    var lottieIdIsUpdate: Bool = false
+
     /* 动画是否加载 */
-    public prop isLoaded: : Option<Bool>
+    public prop isLoaded: Option<Bool>
     
     /* 动画当前帧号，默认为浮点数，调用setSubframe(false) 后为整数 */
     public prop currentFrame: Option<Float64>
-    
+
+    /* 设置当前帧号 */
+    public func setCurrentFrame(currentFrame: Float64): Unit
+
     /* 动画当前帧数 */
     public prop currentRawFrame: Option<Float64>
+
+    /* 设置当前原始帧数 */
+    public func setCurrentRawFrame(currentRawFrame: Float64): Unit
     
     /* 当前动画播放片段的第一帧帧号  */
     public prop firstFrame: Option<Float64>
@@ -255,7 +361,7 @@ public class LottieController {
      * 改变动画某个图层的颜色，当前支持st和fl图层
      * 参数 layer - String类型, 图层名称
      * 参数 startColor - Array<Float64>类型, 起始颜色，若 endColor 为空数组，则startColor为要修改的颜色，支持RGB和RGBA格式
-     * 参数 endColor - ?Array<Float64>类型, 结束颜色，支持RGB和RGBA格式
+     * 参数 endColor - Array<Float64>类型, 结束颜色，支持RGB和RGBA格式
      */
     public func changeColor(layer: String, startColor: Array<Float64>, endColor: Array<Float64>): Unit
     
@@ -313,8 +419,8 @@ public class LottieSource {
     public func stop(lottieId!: String = ""): Unit
     
     /**
-     * 全局动画播放方向控制
-     * 参数 speed - Float64类型, 全局动画播放方向控制，speed>0正向播放, speed<0反向播放, speed=0暂停播放, speed=1.0/-1.0正常速度播放
+     * 全局动画播放速度控制
+     * 参数 speed - Float64类型, 全局动画播放速度控制，speed>0正向播放, speed<0反向播放, speed=0暂停播放, speed=1.0/-1.0正常速度播放
      * 参数 lottieId - String类型, 动画唯一id
      */
     public func setSpeed(speed: Float64,lottieId!: String = ""): Unit
@@ -340,7 +446,8 @@ public class LottieSource {
     
     /**
      * 全局文件缓存清除
-     * 参数 lottieId - String类型, 动画唯一id
+     * 参数 url - String类型, 动画资源 url；传空串时清除全部文件缓存。
+     *       注意：缓存键为 url 的 SHA256 摘要，非 url 字符串不会命中任何缓存
      */
     public func clearFileCache(url!: String = ""): Unit
     
@@ -364,8 +471,8 @@ public class LottieSource {
     public func clearCache(): Unit
     
     /**
-     * 通过path移除指定缓存
-     * 参数 path - String类型, 动画唯一id
+     * 移除指定动画的缓存
+     * 参数 lottieId - String类型, 动画唯一id
      */
     public func removeCache(lottieId: String): Unit
 
@@ -381,3 +488,16 @@ public class LottieSource {
     
 }
 ```
+
+## 4 内部使用类型说明
+
+以下类型在源码中声明为 public，但主要服务于 FFI 桥接与框架适配，不作为面向用户的主要 API：
+
+| 类型 | 源码位置 | 说明 |
+|---|---|---|
+| LottieAnimator | animator.cj | @ohos.animator 适配器，由 LottieController 内部创建并持有 |
+| LottieListenerConfig | lottie_listener.cj | 监听器的 @C 桥接结构体（由 LottieListener 转换而来） |
+| ImageAssetDelegate | lottie_data_config.cj | 图片资源替换项的 @C 桥接结构体（refId/fileName 为 CString） |
+| AnimationSegment | lottie_data_config.cj | 播放片段的 @C 桥接结构体（initFrame/endFrame，Float32） |
+| LottieDataConfig | lottie_data_config.cj | AnimationConfig 的 @C FFI 镜像结构体，跨 FFI 传递配置 |
+| ArrayBuffer | lottie.cj | renderToImage 原生返回缓冲的 @C 结构体（data: CPointer<UInt32>，size: Int64） |

@@ -16,10 +16,12 @@
 #include "render/lottie_render.h"
 #include "canvas.h"
 #include "common/common.h"
+#include "common/number_constant.h"
 #include "native_drawing/drawing_gpu_context.h"
 #include "native_drawing/drawing_surface.h"
 #include "node/lottie_manager_map.h"
 #include "task_pool/task_pool.h"
+#include <cmath>
 #include <cstdint>
 #include <native_buffer/native_buffer.h>
 
@@ -81,12 +83,24 @@ void LottieRender::RenderTree(const std::string xcomponentId, const LOTLayerNode
 
 bool LottieRender::RenderToImage(const LOTLayerNode *rootNode, float width, float height, void *bitmap)
 {
-    if (rootNode == nullptr || width <= 0 || height <= 0) {
-        DRAWING_LOGE("LottieRender::RenderToImage, Input Error.");
+    // NaN 与区间校验：NaN 使 width <= 0 恒为 false 而穿透，随后 static_cast<int32_t>(NaN)
+    // 属未定义行为；超大宽度经 RGBANUM 乘法转 uint32 会回绕成巨值传入 ReadPixels
+    if (rootNode == nullptr || bitmap == nullptr || !std::isfinite(width) || !std::isfinite(height) ||
+        width <= 0 || height <= 0 || width > MAX_RENDER_DIMENSION || height > MAX_RENDER_DIMENSION) {
+        DRAWING_LOGE("LottieRender::RenderToImage, Input Error: w: %{public}f, h: %{public}f", width, height);
         return false;
     }
-    OH_Drawing_Image_Info imageinfo = {static_cast<int32_t>(width), static_cast<int32_t>(height),
-                                       COLOR_FORMAT_RGBA_8888, ALPHA_FORMAT_PREMUL};
+    // 截断后的整数宽高是唯一数据源：imageinfo 与行跨度均由同一组局部整型派生，
+    // 不再各自对浮点 width 二次截断，杜绝后续改动造成行跨度与缓冲区分配失配；
+    // (0,1) 区间浮点截断为 0 时直接拒绝，不依赖底层 ReadPixels 对 rowBytes=0 的容错
+    const int32_t intWidth = static_cast<int32_t>(width);
+    const int32_t intHeight = static_cast<int32_t>(height);
+    if (intWidth <= 0 || intHeight <= 0) {
+        DRAWING_LOGE("LottieRender::RenderToImage, truncated dimension invalid: %{public}d x %{public}d", intWidth,
+                     intHeight);
+        return false;
+    }
+    OH_Drawing_Image_Info imageinfo = {intWidth, intHeight, COLOR_FORMAT_RGBA_8888, ALPHA_FORMAT_PREMUL};
     OH_Drawing_GpuContext *offScreenGpuContext_ = OH_Drawing_GpuContextCreate();
     OH_Drawing_Surface *offScreenSurface_ =
         OH_Drawing_SurfaceCreateFromGpuContext(offScreenGpuContext_, false, imageinfo);
@@ -100,7 +114,13 @@ bool LottieRender::RenderToImage(const LOTLayerNode *rootNode, float width, floa
         return false;
     }
     lottieRenderLayer_->RenderLayer(offScreenCanvas_, rootNode);
-    bool ret = offScreenCanvas_->ReadPixels(&imageinfo, bitmap, width * RGBANUM, 0, 0);
+    // 行跨度由 intWidth（唯一数据源）派生，与 imageinfo.width、调用方按 floor(w)*h*4 的
+    // 缓冲区分配天然一致，末行不会写出缓冲区
+    // 编译期固化跨文件常量约定：intWidth * RGBANUM 的 32 位乘法不溢出依赖此上限取值
+    static_assert(MAX_RENDER_DIMENSION > 0 && static_cast<int64_t>(MAX_RENDER_DIMENSION) * RGBANUM <= INT32_MAX,
+                  "MAX_RENDER_DIMENSION * RGBANUM must fit in int32 to keep rowBytes math overflow-free");
+    const uint32_t rowBytes = static_cast<uint32_t>(intWidth * RGBANUM);
+    bool ret = offScreenCanvas_->ReadPixels(&imageinfo, bitmap, rowBytes, 0, 0);
     if (offScreenSurface_ != nullptr) {
         OH_Drawing_SurfaceDestroy(offScreenSurface_);
         offScreenSurface_ = nullptr;

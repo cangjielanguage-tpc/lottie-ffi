@@ -17,6 +17,7 @@
 #include "common/common.h"
 #include "common/number_constant.h"
 #include "dataManager/data_parse.h"
+#include <cmath>
 #include <cstdint>
 
 namespace LottieTurbo {
@@ -150,10 +151,11 @@ float LottieHandler::UpdateCurrentSegment(AnimationSegment const &segment)
                 listener->TriggerEvent(type);
             }
         };
-        auto trigger = new LottieHandler::TriggerData;
+        // 异常安全：bind 构造 std::function 可能抛 bad_alloc，裸 new 在异常路径泄漏，
+        // 统一 make_unique 持有、release() 交付（对齐 lottie_manager.h AddLottieNode 模式）
+        auto trigger = std::make_unique<LottieHandler::TriggerData>();
         trigger->func = std::bind(func, lottieListener_.get(), LottieEventType::ON_SEGMENT_START);
-
-        safeFunc_(trigger);
+        safeFunc_(trigger.release());
     }
     return nextFrame;
 }
@@ -203,17 +205,20 @@ bool LottieHandler::CheckLoop()
             listener->TriggerEvent(type);
         }
     };
+    // 循环完成事件派发统一封装（判空+构造+派发），两个循环完成分支共用，避免逻辑重复后漏改；
+    // func 按值捕获：当前为同步调用安全，按值消除对局部变量生命周期的隐式依赖
+    auto triggerLoopComplete = [this, func]() {
+        if (lottieListener_ && safeFunc_) {
+            auto trigger = std::make_unique<LottieHandler::TriggerData>();
+            trigger->func = std::bind(func, lottieListener_.get(), LottieEventType::ON_LOOP_COMPLETE);
+            safeFunc_(trigger.release());
+        }
+    };
     if (std::holds_alternative<bool>(loopValue) && std::get<bool>(loopValue)) {
-        auto trigger = new LottieHandler::TriggerData;
-        trigger->func = std::bind(func, lottieListener_.get(), LottieEventType::ON_LOOP_COMPLETE);
-
-        safeFunc_(trigger);
+        triggerLoopComplete();
         return true;
     } else if (std::holds_alternative<int>(loopValue) && playCount_ < std::get<int>(loopValue)) {
-        auto trigger = new LottieHandler::TriggerData;
-        trigger->func = std::bind(func, lottieListener_.get(), LottieEventType::ON_LOOP_COMPLETE);
-
-        safeFunc_(trigger);
+        triggerLoopComplete();
         return true;
     } else {
         // 播放完成. 停留在最后一个segment上
@@ -310,8 +315,15 @@ void LottieHandler::TogglePause()
     }
 }
 
-void LottieHandler::GoToAndStop(float const &framesOrMs, std::optional<bool> &isFrame)
+bool LottieHandler::GoToAndStop(float const &framesOrMs, std::optional<bool> &isFrame)
 {
+    if (!std::isfinite(framesOrMs)) {
+        // 拒绝 NaN/Inf 帧值，避免 absoluteFrameToPlay_ 变为 NaN 后向渲染链传播；
+        // 拒绝留痕：区分「参数被防护拦截」与「逻辑原因」，便于线上定位（评审 info）
+        DRAWING_LOGE("LottieHandler::GoToAndStop lottieId(%{public}s): reject non-finite frame: %{public}f",
+                     lottieId_.c_str(), framesOrMs);
+        return false;
+    }
     bool isFrameFlag = isFrame.value_or(false);
     float nextFrame = 0;
     if (isFrameFlag) {
@@ -324,11 +336,16 @@ void LottieHandler::GoToAndStop(float const &framesOrMs, std::optional<bool> &is
         this->renderCurrentFrame();
     }
     this->Pause();
+    return true;
 }
 
 void LottieHandler::GoToAndPlay(float const &framesOrMs, std::optional<bool> &isFrame)
 {
-    this->GoToAndStop(framesOrMs, isFrame);
+    // 复用 GoToAndStop 的非法帧值校验结果（评审 #33）：校验失败时不再启动播放，
+    // 避免两处重复 isfinite 判断在后续修改时口径漂移
+    if (!this->GoToAndStop(framesOrMs, isFrame)) {
+        return;
+    }
     this->Play();
 }
 
@@ -337,18 +354,34 @@ void LottieHandler::Complete()
     DRAWING_LOGD("Complete(), playCount: %{public}d", playCount_);
     this->Pause();
     playCount_ = 0;
-    if (lottieListener_) {
+    if (lottieListener_ && safeFunc_) {
         auto func = [](LottieListener *listener, LottieEventType type) {
             if (listener) {
                 listener->TriggerEvent(type);
             }
         };
-        auto trigger = new LottieHandler::TriggerData;
+        auto trigger = std::make_unique<LottieHandler::TriggerData>();
         trigger->func = std::bind(func, lottieListener_.get(), LottieEventType::ON_COMPLETE);
-
-        safeFunc_(trigger);
+        safeFunc_(trigger.release());
     }
 }
+
+namespace {
+/* 文件源帧率来自解析数据（恶意 JSON 的 fr 可为 0/负/NaN/超大，如 cuowu/30 fr=0）：
+   未清洗会经 AdvanceFrame 的 rate/frameRate_ 除零、AdvanceTime 收敛循环的迭代数放大与
+   ConfigureFrameRate/Reload 的 static_cast<uint32_t> 构成 UB 通道（评审 warning 同源），
+   发布前统一钳制到 [MIN_FRAME_RATE_LIMIT, MAX_FRAME_RATE_LIMIT] */
+double ClampFileFrameRate(double value)
+{
+    if (!std::isfinite(value) || value < MIN_FRAME_RATE_LIMIT) {
+        return MIN_FRAME_RATE_LIMIT;
+    }
+    if (value > MAX_FRAME_RATE_LIMIT) {
+        return MAX_FRAME_RATE_LIMIT;
+    }
+    return value;
+}
+} // namespace
 
 void LottieHandler::Reload()
 {
@@ -365,23 +398,24 @@ void LottieHandler::Reload()
     }
     // 数据加载失败，包含json文件解析及其图片数据获取失败 或者成功type
     type = isLoadSuccess ? LottieEventType::ON_LOADED_IMAGES : LottieEventType::ON_DATA_FAILED;
-    if (lottieListener_) {
-        auto func = [](LottieListener *listener, LottieEventType type) {
-            if (listener) {
-                listener->TriggerEvent(type);
-            }
-        };
-        auto trigger = new LottieHandler::TriggerData;
-        trigger->func = std::bind(func, lottieListener_.get(), type);
+    // 事件派发统一走 TriggerListenerEvent（评审 info）：其内部含 lottieListener_ && safeFunc_
+    // 双判空；原内联块仅判 lottieListener_，safeFunc_ 为空 std::function 时调用抛
+    // bad_function_call 且已 release 的 trigger 随之泄漏，与 CheckLoop/Complete 口径不一致
+    TriggerListenerEvent(type);
 
-        safeFunc_(trigger);
-    }
-
-    if (dataManager_->player) {
+    // Reload 在 TaskPoolLocal 线程执行，与渲染线程的 player 读取并发：
+    // 统一经 GetPlayer() 原子快照读写（评审 #1/#83，普通 shared_ptr 并发读写是 UB）
+    std::shared_ptr<rlottie::Animation> playerSnapshot = dataManager_->GetPlayer();
+    if (playerSnapshot) {
         // 从0开始，总帧数需减1
-        lottieFileTotalFrames_ = static_cast<float>(dataManager_->player->totalFrame() - 1);
-        lottieFileFrameRate_ = static_cast<float>(dataManager_->player->frameRate());
-        frameRate_ = dataManager_->player->frameRate();
+        lottieFileTotalFrames_ = static_cast<float>(playerSnapshot->totalFrame() - 1);
+        // 文件源帧率钳制（见 ClampFileFrameRate 注释）：fr=0（cuowu/30）等恶意数据
+        // 曾使 elapsedTime = 1000/0 = inf 污染帧推进并生成 {0,0,0} 非法帧率区间；
+        // 渲染空转日志节流标志的复位已收敛到 ScheduleRenderTask 内自愈
+        //（ResetPlayerNullLoggedIfSet），不再依赖本成功路径跨文件置位（评审 warning/info）
+        const double fileFrameRate = ClampFileFrameRate(playerSnapshot->frameRate());
+        lottieFileFrameRate_ = static_cast<float>(fileFrameRate);
+        frameRate_ = fileFrameRate;
         if (lottieConfig_->GetInitialSegment().endFrame != 0) {
             UpdateCurrentSegment(lottieConfig_->GetInitialSegment());
         } else {
@@ -412,13 +446,15 @@ void LottieHandler::ChangeColor(std::string path, std::vector<float> setColor)
     setColor[NUM_2] = setColor[NUM_2] / UINT8_MAX;
 
     rlottie::Color color = {setColor[NUM_0], setColor[NUM_1], setColor[NUM_2]};
-    if (!dataManager_->player) {
+    // 控制入口可能来自 UI/FFRT 线程，player 读取统一走原子快照（评审 #1/#83）
+    std::shared_ptr<rlottie::Animation> playerSnapshot = dataManager_->GetPlayer();
+    if (!playerSnapshot) {
         return;
     }
-    dataManager_->player->setValue<rlottie::Property::FillColor>(path, color);
+    playerSnapshot->setValue<rlottie::Property::FillColor>(path, color);
     if (size == RGBANUM) {
         setColor[NUM_3] = setColor[NUM_3] * NUM_100;
-        dataManager_->player->setValue<rlottie::Property::FillOpacity>(path, setColor[NUM_3]);
+        playerSnapshot->setValue<rlottie::Property::FillOpacity>(path, setColor[NUM_3]);
     }
 }
 
@@ -435,15 +471,17 @@ void LottieHandler::ChangeColor(std::string path, std::vector<float> startColor,
     endColor[NUM_2] = endColor[NUM_2] / UINT8_MAX;
 
     rlottie::Color color = {startColor, endColor};
-    if (!dataManager_->player) {
+    // 同上：原子快照读取（评审 #1/#83）
+    std::shared_ptr<rlottie::Animation> playerSnapshot = dataManager_->GetPlayer();
+    if (!playerSnapshot) {
         return;
     }
-    dataManager_->player->setValue<rlottie::Property::FillColor>(path, color);
+    playerSnapshot->setValue<rlottie::Property::FillColor>(path, color);
     if (startColor.size() == RGBANUM && endColor.size() == RGBANUM) {
         startColor[NUM_3] = startColor[NUM_3] * NUM_100;
         endColor[NUM_3] = endColor[NUM_3] * NUM_100;
         rlottie::Opacity opacity = {startColor[NUM_3], endColor[NUM_3]};
-        dataManager_->player->setValue<rlottie::Property::OpacityKey>(path, opacity);
+        playerSnapshot->setValue<rlottie::Property::OpacityKey>(path, opacity);
     }
 }
 
@@ -459,7 +497,8 @@ void LottieHandler::SetRenderCallBack(std::function<void()> func)
 
 void LottieHandler::SetAnimatorCallBack(std::function<void()> func)
 {
-    animator_->FunctionCallBack = func;
+    // 经 Animator 的线程安全入口设置：帧回调可能在 UI 线程触发
+    animator_->SetFunctionCallBack(func);
     renderAndAdvanceFrame = func;
 }
 
@@ -471,9 +510,9 @@ void LottieHandler::TriggerListenerEvent(LottieEventType type)
                 listener->TriggerEvent(type);
             }
         };
-        auto trigger = new LottieHandler::TriggerData;
+        auto trigger = std::make_unique<LottieHandler::TriggerData>();
         trigger->func = std::bind(func, lottieListener_.get(), type);
-        safeFunc_(trigger);
+        safeFunc_(trigger.release());
     }
 }
 
@@ -498,7 +537,9 @@ bool LottieHandler::LoadAnimationData()
 
 bool LottieHandler::InitializeAnimationParameters()
 {
-    if (!dataManager_->player) {
+    // player 读取统一走原子快照（评审 #1/#83）：加载线程写、本函数可能被控制入口触发
+    std::shared_ptr<rlottie::Animation> playerSnapshot = dataManager_->GetPlayer();
+    if (!playerSnapshot) {
         DRAWING_LOGE("LottieHandler::InitializeAnimationParameters lottieId(%{public}s): dataManager_->player is NULL",
                      lottieId_.c_str());
         return false;
@@ -506,11 +547,14 @@ bool LottieHandler::InitializeAnimationParameters()
 
     // 从0开始，总帧数需减1
     const int16_t rate = 1000;
-    lottieFileTotalFrames_ = static_cast<float>(dataManager_->player->totalFrame() - 1);
-    lottieFileFrameRate_ = static_cast<float>(dataManager_->player->frameRate());
+    lottieFileTotalFrames_ = static_cast<float>(playerSnapshot->totalFrame() - 1);
+    // 文件源帧率钳制（见 ClampFileFrameRate 注释）：NaN/0/负值会穿透
+    // GetFrameRate() <= 0 的比较（NaN 比较恒 false）污染帧推进计算
+    const double fileFrameRate = ClampFileFrameRate(playerSnapshot->frameRate());
+    lottieFileFrameRate_ = static_cast<float>(fileFrameRate);
 
-    // 如果没有指定帧率，使用文件的帧率
-    frameRate_ = (lottieConfig_->GetFrameRate() <= 0) ? lottieFileFrameRate_ : lottieConfig_->GetFrameRate();
+    // 如果没有指定帧率，使用文件的帧率（config 源帧率已在 LottieConfigBridge::Parse 限定 [1,120]）
+    frameRate_ = !(lottieConfig_->GetFrameRate() > 0) ? fileFrameRate : lottieConfig_->GetFrameRate();
     frameMult_ = frameRate_ / rate;
 
     // 设置动画段落
@@ -600,17 +644,9 @@ LottieHandler::~LottieHandler()
     SetContentModeUpdateCallback(nullptr);
     animator_.reset();
     dataManager_.reset();
-    if (lottieListener_ && safeFunc_) {
-        auto func = [](LottieListener *listener, napi_threadsafe_function safeFunc) {
-            if (listener) {
-                delete listener;
-                listener = nullptr;
-            }
-        };
-        auto trigger = new LottieHandler::TriggerData;
-        //TODO:lipei------------------[2250923]----------------------------------
-        //safeFunc_(trigger);
-    }
+    // 注：原先此处有一段被注释停用的回调死代码（内含未释放的 TriggerData，
+    // 且 lambda 中对 unique_ptr 持有的 lottieListener_ 裸 delete，一旦恢复即
+    // double-free），已整体移除
 }
 
 float const LottieHandler::GetCurrentFrame()
@@ -691,11 +727,6 @@ void LottieHandler::SetSegments(std::vector<AnimationSegment> &&segments)
     segmentsCache_ = segments;
 }
 
-void LottieHandler::SetFileFrameRate(float const &fileFrameRate)
-{
-    lottieFileFrameRate_ = fileFrameRate;
-}
-
 void LottieHandler::SetForceFlag(bool const &forceFlag)
 {
     forceFlag_ = forceFlag;
@@ -711,11 +742,26 @@ void LottieHandler::SetDirection(int const &direction)
     }
 }
 
-void LottieHandler::SetSpeed(double const &speed)
+bool LottieHandler::SetSpeed(double const &speed)
 {
-    if (speed == 0) {
+    // 拒绝 NaN/Inf：NaN 穿透所有比较会污染 playSpeed_ 与帧推进值（评审意见 #5 兜底）
+    if (!std::isfinite(speed)) {
+        DRAWING_LOGE("LottieHandler::SetSpeed lottieId(%{public}s): reject non-finite speed", lottieId_.c_str());
+        return false;
+    }
+    // 量级上限：极端有限值（如 1e300）在帧推进乘法中溢出为 inf，同样会污染帧计算
+    if (speed > MAX_SPEED_LIMIT || speed < -MAX_SPEED_LIMIT) {
+        DRAWING_LOGE("LottieHandler::SetSpeed lottieId(%{public}s): reject out-of-range speed: %{public}f",
+                     lottieId_.c_str(), speed);
+        return false;
+    }
+    // 正下界（评审 warning）：极小非零速度经 UpdateFrameModifier 的 float 收窄
+    //（float modifier = playSpeed_ * ...）下溢为 0，动画处于「播放中」状态但帧永不推进
+    //（1e-300 != 0 不命中原 speed==0 分支）；|speed| < MIN_SPEED_LIMIT 与显式 0 统一语义，
+    // 一律走 Pause 分支，消除「数值非零但实际无效」的灰色地带
+    if (speed < MIN_SPEED_LIMIT && speed > -MIN_SPEED_LIMIT) {
         this->Pause();
-        return;
+        return true;
     }
     if (speed > 0) {
         SetDirection(1);
@@ -730,16 +776,25 @@ void LottieHandler::SetSpeed(double const &speed)
     if (isPaused_) {
         this->Play();
     }
+    return true;
 }
 
-void LottieHandler::SetFrameRate(double const &frameRate)
+bool LottieHandler::SetFrameRate(double const &frameRate)
 {
     const float rate = 1000.0;
-    if (frameRate < 0) {
-        return;
+    // NaN 穿透比较为 false 会直接污染 frameRate_；0 使 AdvanceFrame 的 elapsedTime
+    //（rate / frameRate_）除零得 inf；超大有限值使帧推进乘法溢出为 inf（评审 #28）。
+    // 极小正值（如 1e-300）虽通过 isfinite/>0 校验，但 elapsedTime = 1000/1e-300 = 1e303
+    // 会使 AdvanceTime 收敛 while 循环的迭代数随 1/frameRate 线性放大（loop=true 时
+    // 近似挂死），故增设与 MAX 对称的正下界（评审 critical #10）
+    if (!std::isfinite(frameRate) || frameRate < MIN_FRAME_RATE_LIMIT || frameRate > MAX_FRAME_RATE_LIMIT) {
+        DRAWING_LOGE("LottieHandler::SetFrameRate lottieId(%{public}s): reject invalid frameRate: %{public}f",
+                     lottieId_.c_str(), frameRate);
+        return false;
     }
     frameRate_ = frameRate;
     frameMult_ = frameRate / rate;
+    return true;
 }
 
 void LottieHandler::SetContentModeUpdateCallback(std::function<void()> func)

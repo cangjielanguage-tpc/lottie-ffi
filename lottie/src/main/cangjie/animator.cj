@@ -1,7 +1,3 @@
-/*
- * Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
- */
-
 package lottie
 
 import kit.UIKit.*
@@ -9,6 +5,8 @@ import kit.UIKit.*
 internal import kit.BasicServicesKit.SystemDateTime
 
 internal import std.collection.HashMap
+
+import std.sync.Mutex
 
 @FastNative
 foreign {
@@ -25,13 +23,41 @@ foreign {
 
 private var controllerMap: HashMap<Int64, Option<LottieAnimator>> = HashMap<Int64, Option<LottieAnimator>>()
 
+// 保护 controllerMap 的跨线程访问：native animator 线程经 @C 回调读、仓颉 UI 线程构造写（SEC-M5）
+private let ANIMATOR_LOCK = Mutex()
+
+// 锁内完成读取（合并 check-then-act 竞争窗口，get 一步取值），返回引用快照供锁外使用
+private func getAnimatorRef(jView: Int64): Option<LottieAnimator> {
+    ANIMATOR_LOCK.lock()
+    try {
+        if (let Some(animator) <- controllerMap.get(jView)) {
+            return animator
+        }
+        return None
+    } finally {
+        ANIMATOR_LOCK.unlock()
+    }
+}
+
+// 控制器销毁时移除表项（评审 #3）：避免条目与 LottieAnimator 永久滞留（泄漏），
+// 以及 native 回调（handleAnimator/setAnimatorFrameRate）命中已销毁控制器的 animator。
+// 注：native 侧 CJAnimator 对象与 OHOS animator 的停止属所有权重构项（F5，暂缓）
+internal func removeAnimatorRef(jView: Int64): Unit {
+    ANIMATOR_LOCK.lock()
+    try {
+        controllerMap.remove(jView)
+    } finally {
+        ANIMATOR_LOCK.unlock()
+    }
+}
+
 /**
  * Sets the expected frame rate range for the animation of an animator.
  */
 @C
 func setAnimatorFrameRate(jView: Int64, frameRatesNew: Float64): Unit {
-    if (controllerMap.contains(jView)) {
-        controllerMap[jView].getOrThrow().setFrameRate(frameRatesNew)
+    if (let Some(animator) <- getAnimatorRef(jView)) {
+        animator.setFrameRate(frameRatesNew)
     }
 }
 
@@ -45,17 +71,18 @@ func setAnimatorFrameRate(jView: Int64, frameRatesNew: Float64): Unit {
  */
 @C
 func handleAnimator(state: UInt8, jView: Int64): Unit {
-    if (controllerMap.contains(jView)) {
+    // 锁内取快照，锁外调用：animator 方法可能触发状态回调再进本表，锁内调用会死锁
+    if (let Some(animator) <- getAnimatorRef(jView)) {
         match (state) {
             //因为编译问题，将 初始化 和 create 合二为一。
             case 1 =>
-                controllerMap[jView].getOrThrow().cancel()
+                animator.cancel()
             case 2 =>
-                controllerMap[jView].getOrThrow().play()
+                animator.play()
             case 3 =>
-                controllerMap[jView].getOrThrow().pause()
+                animator.pause()
             case 4 =>
-                controllerMap[jView].getOrThrow().stop()
+                animator.stop()
             case _ => ()
         }
     }
@@ -80,10 +107,13 @@ public class LottieAnimator {
             cj_LottieAnimator_handleAnimator(ptr, handleAnimator)
             cj_LottieAnimator_setAnimatorFrameRate(ptr, setAnimatorFrameRate)
         }
-        if (controllerMap.contains(ptr)) {
+        ANIMATOR_LOCK.lock()
+        try {
+            // 下标赋值语义为「存在则更新、不存在则新增」（评审 #6），
+            // 与原先 contains + add/[] 两分支等价，且无 check-then-act 窗口
             controllerMap[ptr] = this
-        } else {
-            controllerMap.add(ptr, this)
+        } finally {
+            ANIMATOR_LOCK.unlock()
         }
 
         if (let Some(v) <- this._animator) {

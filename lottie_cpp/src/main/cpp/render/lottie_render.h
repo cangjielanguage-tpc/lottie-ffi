@@ -53,6 +53,9 @@ public:
      * @param width 图片宽度
      * @param height 图片高度
      * @param bitmap 图片数据
+     * @note 容量契约：bitmap 缓冲区容量必须 >= floor(width) * floor(height) * RGBANUM 字节，
+     *       ReadPixels 将按 rowBytes(floor(width)*RGBANUM) × floor(height) 向 bitmap 写入；
+     *       调用方（init.cpp renderToImage）按同口径分配，改动分配方式必须同步此处
      */
     bool RenderToImage(const LOTLayerNode *rootNode, float width, float height, void *bitmap);
 

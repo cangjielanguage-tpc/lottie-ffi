@@ -22,6 +22,7 @@
 #include "cangjie/lottie_config_data_bridge.h"
 #include "cangjie/lottie_listener.h"
 #include <arkui/native_node.h>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 
@@ -51,6 +52,9 @@ public:
     struct TriggerData {
         std::function<void()> func;
     };
+    /* TriggerData 所有权契约（评审 info）：经 safeFunc_ 交付异步任务队列后所有权随之
+       转移——接收方（队列执行侧）负责 delete；交付点统一 make_unique 持有、release() 转移，
+       交付前异常路径由 unique_ptr 自动释放。原先该契约仅存在于调用点注释，此处固化到声明 */
     enum class PlayState : uint8_t {
         NONE,
         PLAY,
@@ -65,6 +69,7 @@ public:
     std::unique_ptr<LottieListener> lottieListener_{nullptr};
     std::shared_ptr<DataManager> dataManager_{nullptr};
 
+    /* 异步任务投递入口：TriggerData* 参数所有权转移给接收方（队列执行侧负责 delete，见 TriggerData 注释） */
     std::function<void(LottieHandler::TriggerData *)> safeFunc_;
 
     /**
@@ -191,8 +196,11 @@ public:
      * @brief 控制动画画面从在某一帧或某个时刻停止
      * @param framesOrMs 帧号(值>=0)或时刻(ms)
      * @param isFrame true按帧控制, false按时间控制, 缺省默认false
+     * @return true 表示帧值合法并已定位；false 表示非法帧值被拒绝（供 GoToAndPlay 复用校验结果）
      */
-    void GoToAndStop(float const &framesOrMs, std::optional<bool> &isFrame);
+    /* 返回值承担校验结果复用契约：GoToAndPlay 依赖它决定是否启动播放，
+       忽略返回值应在编译期暴露（评审 info） */
+    [[nodiscard]] bool GoToAndStop(float const &framesOrMs, std::optional<bool> &isFrame);
 
     /**
      * @brief 控制动画画面从在某一帧或某个时刻开始播放
@@ -389,8 +397,10 @@ public:
     /**
      * @brief 设定动画播放速度
      * @param speed 速度
+     * @return true 表示已生效（含 |speed|<MIN_SPEED_LIMIT 按 0 处理的 Pause）；
+     *         false 表示非有限值/超量级被拒绝且当前状态不变（评审 info：非法值将被忽略且不改变当前状态）
      */
-    void SetSpeed(double const &speed);
+    bool SetSpeed(double const &speed);
 
     /**
      * @brief 设定动画播放方向
@@ -401,8 +411,10 @@ public:
     /**
      * @brief 设定动画播放帧率
      * @param frameRate 播放帧率
+     * @return true 表示已生效；false 表示帧率超出 [MIN_FRAME_RATE_LIMIT, MAX_FRAME_RATE_LIMIT]
+     *         被拒绝且当前状态不变（评审 info：非法值将被忽略且不改变当前状态）
      */
-    void SetFrameRate(double const &frameRate);
+    bool SetFrameRate(double const &frameRate);
 
     /**
      * @brief 设定布局更新函数
@@ -429,12 +441,6 @@ public:
     void SetSegments(std::vector<AnimationSegment> &&segments);
 
     /**
-     * @brief 设定动画文件播放帧率
-     * @param fileFrameRate 帧率
-     */
-    void SetFileFrameRate(float const &fileFrameRate);
-
-    /**
      * @brief 动画完成时执行
      */
     void Complete();
@@ -456,8 +462,31 @@ public:
     int64_t currentIndex_{0};
     int skip_{0};
 
+    /* 空 player 渲染日志节流的语义化访问器（评审 info：原 public 成员 playerNullLogged_
+       的读写散落跨文件，收拢至此使节流策略收敛在单一位置）：
+       - MarkPlayerNullLogged：渲染任务发现 player 为空时调用，返回 true 表示此前未留痕
+         （仅首次进入空转状态打日志，避免逐帧刷屏淹没真实异常）；
+       - ResetPlayerNullLoggedIfSet：player 快照恢复非空时自愈复位，返回 true 表示本次
+         完成复位（可留痕恢复），复位不依赖 Reload/InitializeAnimationParameters
+         等成功路径跨文件协作置位 */
+    bool MarkPlayerNullLogged()
+    {
+        return playerNullLogged_.exchange(true);
+    }
+    bool ResetPlayerNullLoggedIfSet()
+    {
+        if (playerNullLogged_.load(std::memory_order_relaxed)) {
+            playerNullLogged_.store(false, std::memory_order_release);
+            return true;
+        }
+        return false;
+    }
+
 private:
     std::string lottieId_;
+    /* 空 player 渲染日志节流标志本体（private，仅经 MarkPlayerNullLogged /
+       ResetPlayerNullLoggedIfSet 操作） */
+    std::atomic<bool> playerNullLogged_{false};
     std::shared_ptr<LottieConfig> lottieConfig_{nullptr};
     std::vector<AnimationSegment> segments_;
     bool isLoaded_{false};

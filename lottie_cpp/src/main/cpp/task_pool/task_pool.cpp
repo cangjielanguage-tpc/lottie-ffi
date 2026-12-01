@@ -14,10 +14,35 @@
  */
 
 #include "task_pool/task_pool.h"
+#include "common/common.h"
 #include <ffrt/queue.h>
 #include <ffrt/task.h>
 #include <ffrt/type_def.h>
+#include <cxxabi.h>
+#include <cstdlib>
+#include <exception>
+#include <typeinfo>
 namespace LottieTurbo {
+
+// 统一的安全执行封装：异常吞掉并记录日志，避免穿透 FFRT/工作线程导致 std::terminate；
+// caller 为任务来源标识，便于日志定位是哪个执行入口抛出的异常
+static void RunTaskSafe(const std::function<void()> &task, const char *caller)
+{
+    try {
+        task();
+    } catch (const std::exception &e) {
+        // 异常消息可能包含文件路径/URL 等敏感信息，按隐私规范用 private 输出（评审 #26）；
+        // 异常类型名经 __cxa_demangle 解码后输出（mangled 名可读性差且随编译器实现变化），
+        // 解码失败时回退输出 mangled 名，保证任何情况下都有类型线索
+        int demangleStatus = 0;
+        char *demangled = abi::__cxa_demangle(typeid(e).name(), nullptr, nullptr, &demangleStatus);
+        const char *typeName = (demangleStatus == 0 && demangled != nullptr) ? demangled : typeid(e).name();
+        DRAWING_LOGE("TaskPool: task exception in %{public}s [%{public}s]: %{private}s", caller, typeName, e.what());
+        std::free(demangled);
+    } catch (...) {
+        DRAWING_LOGE("TaskPool: task unknown exception in %{public}s.", caller);
+    }
+}
 TaskPool TaskPool::instance_;
 
 typedef struct {
@@ -62,7 +87,8 @@ void TaskPool::ExecFunction(void *data)
 {
     auto asyncData = (AsyncData *)data;
     if (asyncData) {
-        asyncData->func();
+        // FFRT 线程内异常不允许穿透到运行时（否则 std::terminate 终止进程），失败记录日志
+        RunTaskSafe(asyncData->func, "ExecFunction");
     }
 }
 
@@ -139,7 +165,8 @@ TaskPoolLocal::TaskPoolLocal() : stop_(false)
                 task = std::move(queue_.front());
                 queue_.pop();
             }
-            task();
+            // 工作线程内异常不允许穿透（否则 std::terminate 终止进程），失败记录日志
+            RunTaskSafe(task, "Worker");
         }
     });
 }

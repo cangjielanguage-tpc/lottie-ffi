@@ -1,7 +1,3 @@
-/*
- * Copyright (c) Huawei Technologies Co., Ltd. 2025-2025. All rights reserved.
- */
-
 package lottie
 
 import ohos.state_macro_manage.*
@@ -95,22 +91,37 @@ public class LottieController <: XComponentController {
     protected override func onSurfaceCreated(surfaceId: String) {
         unsafe {
             let rect: SurfaceRect = getXComponentSurfaceRect()
-            cj_LottieController_onSurfaceCreated(ptr, Int64.parse(surfaceId), UInt64(rect.surfaceWidth), UInt64(rect.surfaceHeight))
+            // surfaceId 非法时不向下传递，避免 NumberFormatException 穿透框架回调。
+            // 框架契约下 surfaceId 恒为数字串，该分支仅作防御（已留痕日志），不可达；
+            // 若解析失败则本次表面事件被丢弃，native 侧不初始化表面
+            let surfaceIdOpt = Int64.tryParse(surfaceId)
+            if (let Some(surfaceIdNew) <- surfaceIdOpt) {
+                cj_LottieController_onSurfaceCreated(ptr, surfaceIdNew, UInt64(rect.surfaceWidth), UInt64(rect.surfaceHeight))
+            } else {
+                Hilog.error(0, "[LottieController]", "[onSurfaceCreated]-Failed to parse surfaceId.")
+            }
         }
     }
 
     protected override func onSurfaceChanged(surfaceId: String, rect: SurfaceRect) {
         // 在onSurfaceChanged中调用ChangeSurface绘制内容
         unsafe {
-            cj_LottieController_onSurfaceChanged(ptr, Int64.parse(surfaceId), UInt64(rect.surfaceWidth), UInt64(rect.surfaceHeight))
+            let surfaceIdOpt = Int64.tryParse(surfaceId)
+            if (let Some(surfaceIdNew) <- surfaceIdOpt) {
+                cj_LottieController_onSurfaceChanged(ptr, surfaceIdNew, UInt64(rect.surfaceWidth), UInt64(rect.surfaceHeight))
+            } else {
+                Hilog.error(0, "[LottieController]", "[onSurfaceChanged]-Failed to parse surfaceId.")
+            }
         }
     }
 
-    public func getPtr(): Int64 {
+    /* 原生对象指针的只读出口（包内可见）：指针经 FFI 直传原生层，
+       对外开放会允许外部拿任意 Int64 当指针使用，故收窄为 internal */
+    func getPtr(): Int64 {
         return this.ptr
     }
 
-    public func getAnimatorPtr(): Int64 {
+    func getAnimatorPtr(): Int64 {
         return this.animator.ptr
     }
 
@@ -119,7 +130,8 @@ public class LottieController <: XComponentController {
      * 动画ID，唯一标识
      */
     var lottieId_: String = ""
-    public var lottieIdIsUpdate: Bool = false
+    /* 内部状态标记（包内可见）：标记 lottieId 变更以驱动视图刷新 */
+    var lottieIdIsUpdate: Bool = false
     public mut prop lottieId: String {
         get() {
             unsafe {
@@ -140,7 +152,16 @@ public class LottieController <: XComponentController {
                     return
                 }
                 lottieIdIsUpdate = false
-                let flag: Bool = cj_LottieController_setId(this.ptr, LibC.mallocCString(value))
+                let idStr: CString = LibC.mallocCString(value)
+                // 与 reload/createNativeRoot 的释放口径对齐：FFI 调用不抛仓颉异常仅为当前实现事实，
+                // 用 try/finally 保证释放不依赖该隐含假设（评审 info）
+                var flag: Bool = false
+                try {
+                    flag = cj_LottieController_setId(this.ptr, idStr)
+                } finally {
+                    // C 侧 SetId 已完成 std::string 拷贝，调用返回后必须释放
+                    LibC.free(idStr)
+                }
                 if (!flag) {
                     Hilog.error(0, "[LottieController]", "[setlottieId]-Failed to set lottie id to LottieController.")
                 } else {
@@ -457,6 +478,9 @@ public class LottieController <: XComponentController {
      * 动画销毁
      */
     public func destroy(): Unit {
+        // 先从 animator 表移除本控制器条目（评审 #3/#5）：避免 native 销毁过程中的
+        // 回调命中已销毁控制器；removeAnimatorRef 对不存在的键为 no-op，可安全重复调用
+        removeAnimatorRef(this.animator.ptr)
         unsafe {
             cj_LottieController_destroy(ptr)
         }
@@ -679,8 +703,17 @@ public class LottieController <: XComponentController {
      */
     public func reload(config: AnimationConfig): Unit {
         unsafe {
-            let configs: LottieDataConfig = config.toLottieDataConfig()
-            cj_LottieController_reload(ptr, configs)
+            // AnimationConfig 公共构造已不注入 animator（评审 #4）：reload 在包内补齐
+            // 控制器自身的 animator 指针，避免传给 C 侧的 animator 恒为 0 造成功能回归
+            var cfg = config
+            cfg.animator = this.animator.ptr
+            let nativeConfig = cfg.toLottieDataConfig()
+            try {
+                cj_LottieController_reload(ptr, nativeConfig.config)
+            } finally {
+                // FFI 调用已同步返回，C 侧拷贝完成；任何退出路径都释放本次分配的原生资源
+                freeLottieDataConfig(nativeConfig.config, nativeConfig.handleSegments, nativeConfig.segments)
+            }
         }
     }
 }
