@@ -353,8 +353,7 @@ public:
      * @brief 设定Animator动画定时器
      * @param context ArkUI节点的Handle
      */
-    //TODO:lipei--------------------[20250905]-------------------------
-    //void SetAnimator(ArkUI_ContextHandle context);
+    //TODO:lipei--------------------[20250905]------------------------- //void SetAnimator(ArkUI_ContextHandle context);
     void SetAnimator();
 
     /**

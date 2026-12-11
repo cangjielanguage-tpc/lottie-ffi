@@ -4,14 +4,14 @@
 
 #include "cache/file_cache.h"
 #include "cache/memory_cache.h"
-//#include "common/napi_helper.h"
+
 #include "common/number_constant.h"
 #include "cj_lottie_controller.h"
-//#include "controller/lottie_controller_bridge.h"
+
 #include "controller/lottie_handler.h"
 #include "dataManager/lottie_config_data.h"
 #include "hilog/log.h"
-//#include "napi/native_api.h"
+
 #include "node/lottie_manager.h"
 #include "common/common.h"
 #include "cangjie/lottie_xcomponent_node.h"
@@ -207,15 +207,24 @@ CJ_FFI_API void lottieDestroy(const char* lottieIds)
 
 CJ_FFI_API void lottieSetFrameRate(double frameRate)
 {
-    if (!std::isfinite(frameRate) || frameRate <= 0) {
-        // 拒绝 NaN/Inf：NaN 穿透全部区间比较后 static_cast<uint32_t>(NaN) 属未定义行为
-        //（评审意见 #5，与 LottieControllerBridge::SetFrameRate 同标准）；
-        // 拒绝非正帧率：负浮点转无符号整型同样属 UB，且 0 帧率会使区间 (1,120) 失效
-        DRAWING_LOGE("lottieSetFrameRate: reject non-finite or non-positive frameRate");
+    // 拒绝 NaN/Inf：NaN 穿透全部区间比较后 static_cast<uint32_t>(NaN) 属未定义行为
+    //（与 LottieControllerBridge::SetFrameRate 同标准）；
+    // 拒绝负帧率：负浮点转无符号整型同样属 UB。注意 0 是合法保留语义
+    //（「使用动画源帧率」，对应下方区间条件 1，lottie/CHANGELOG.md 同步声明），
+    // 不得以 <= 0 拦截——原判断曾使该分支不可达、行为与 CHANGELOG 相反
+    if (!std::isfinite(frameRate) || frameRate < 0) {
+        DRAWING_LOGE("lottieSetFrameRate: reject non-finite or negative frameRate");
         return;
     }
     auto basicActionFunc = [](LottieTurbo::LottieHandler *handler, double frameRate) {
         float maxFrameRate = handler->GetLottieFileTotalFrameRate();
+        // 源帧率来自解析数据（未加载/数据异常时可为 0、负数或 NaN），
+        // 与 LottieControllerBridge::SetFrameRate 同口径先行拒绝，
+        // 防止非法源帧率流入下方区间逻辑与 static_cast<uint32_t>
+        if (!std::isfinite(maxFrameRate) || maxFrameRate <= 0) {
+            DRAWING_LOGE("lottieSetFrameRate: invalid file frame rate: %{public}f", maxFrameRate);
+            return;
+        }
         ArkUI_ExpectedFrameRateRange expectFrameRateRange;
         constexpr float frameRateLimits = 120;
         // 区间(1-----120)
@@ -240,8 +249,7 @@ CJ_FFI_API void lottieSetFrameRate(double frameRate)
         expectFrameRateRange = {.min = static_cast<uint32_t>(frameRate),
                                 .max = static_cast<uint32_t>(frameRate),
                                 .expected = static_cast<uint32_t>(frameRate)};
-        //DRAWING_LOGD("lottieSetFrameRate::Final maxFrameRate : %{public}f, frameRate : %{public}f.", maxFrameRate,
-        //             frameRate);
+
         handler->Pause();                                            // 暂停动画
         handler->SetFrameRate(frameRate);                            // 设置动画源帧率
         handler->animator_->SetFrameRateRange(expectFrameRateRange); // 设置帧率范围
@@ -297,7 +305,6 @@ CJ_FFI_API void lottieResizeCache(int number, int capacity)
 CJ_FFI_API void lottieClearCache()
 {
     MemoryCache::GetInstance()->RemoveAll();
-//    return nullptr;
 }
 
 CJ_FFI_API void lottieRemoveCache(const char* path)
@@ -362,8 +369,6 @@ CJ_FFI_API void LottieSetVisible(const char* lottieIds, bool visible)
             lottieHandler->Play();
         }
         lottieHandler->dataManager_->SetVisible(visible);
-        //OH_LOG_Print(LOG_APP, LOG_DEBUG, LOG_DOMAIN, "LottieSetVisible",
-        //             "LottieId = %{public}s, cacheSize = %{public}d", lottieId.c_str(), visible);
     }
     return;
 }
@@ -481,8 +486,6 @@ CJ_FFI_API void LottieClearTmpResource()
         FileCache::GetInstance()->ClearTmpFile();
     }
     return;
-//    return nullptr;
 }
 }
 }
-

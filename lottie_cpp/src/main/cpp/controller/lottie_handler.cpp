@@ -165,7 +165,12 @@ float LottieHandler::CheckSegmentUpdate()
     float nextFrame = INVALID_FRAME;
     int curSegmentPos = -1;
     auto loopValue = lottieConfig_->GetLoop();
-    while (segments_.size()) {
+    // 空片段（起始帧==结束帧）不更新 segmentPos_，循环位置每圈重复计算且永远命中同一空段；
+    // 无限循环配置下若候选片段均为空段，本 while 将原地死循环并因逐圈日志洪泛阻塞主线程（THREAD_BLOCK_6S 冻屏）。
+    // 限制最多把片段表扫描一遍：仍无有效片段则返回 INVALID_FRAME，交由 CheckLoop 走播放完成逻辑
+    size_t scannedCount = 0;
+    while (segments_.size() && scannedCount < segments_.size()) {
+        scannedCount += 1;
         if ((std::holds_alternative<bool>(loopValue) && std::get<bool>(loopValue)) ||
             (std::holds_alternative<int>(loopValue) && playCount_ < std::get<int>(loopValue))) {
             // 如果设置了循环，这里需要片段循环

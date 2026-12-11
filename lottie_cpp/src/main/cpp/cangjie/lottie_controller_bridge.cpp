@@ -51,7 +51,7 @@ static std::shared_ptr<LottieHandler> GetValidLottieHandler(const std::string &l
 
 void LottieControllerBridge::HandleLottieBaseAction(LottieBaseAction action)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler == nullptr) {
         DRAWING_LOGE("LottieControllerBridge::HandleLottieBaseAction lottieId(%{public}s): "
@@ -89,31 +89,31 @@ void LottieControllerBridge::HandleLottieBaseAction(LottieBaseAction action)
 
 void LottieControllerBridge::Play()
 {
-    //std::lock_guard lock_guard(locker);
+
     return LottieControllerBridge::HandleLottieBaseAction(LottieBaseAction::PLAY);
 }
 
 void LottieControllerBridge::Pause()
 {
-    //std::lock_guard lock_guard(locker);
+
     return LottieControllerBridge::HandleLottieBaseAction(LottieBaseAction::PAUSE);
 }
 
 void LottieControllerBridge::Stop()
 {
-    //std::lock_guard lock_guard(locker);
+
     return LottieControllerBridge::HandleLottieBaseAction(LottieBaseAction::STOP);
 }
 
 void LottieControllerBridge::TogglePause()
 {
-    //std::lock_guard lock_guard(locker);
+
     return LottieControllerBridge::HandleLottieBaseAction(LottieBaseAction::TOGGLE_PAUSE);
 }
 
 void LottieControllerBridge::Destroy()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto handler = LottieManager::GetInstance().GetHandleById(this->lottieId_);
     if (handler == nullptr || handler->isDestroy_) {
         return;
@@ -143,7 +143,7 @@ void LottieControllerBridge::Destroy()
 
 void LottieControllerBridge::GoToAndStop(double value, bool isFrameNew)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     DRAWING_LOGD("LottieControllerBridge::GoToAndStop() called, id: %{public}s", this->lottieId_.c_str());
     if (lottieHandler == nullptr) {
@@ -163,7 +163,7 @@ void LottieControllerBridge::GoToAndStop(double value, bool isFrameNew)
 
 void LottieControllerBridge::GoToAndPlay(double value, bool isFrameNew)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     DRAWING_LOGD("LottieControllerBridge::GoToAndPlay() called, id: %{public}s", this->lottieId_.c_str());
     if (lottieHandler == nullptr) {
@@ -177,7 +177,7 @@ void LottieControllerBridge::GoToAndPlay(double value, bool isFrameNew)
 
 void LottieControllerBridge::SetSegment(double start, double end)
 {
-    //std::lock_guard lock_guard(locker);
+
     // 拒绝 NaN/Inf 帧值：与 GoToAndStop/PlaySegments 的入口校验保持一致，
     // 避免非法帧值经 segments_ 进入渲染链
     if (!std::isfinite(start) || !std::isfinite(end)) {
@@ -203,7 +203,7 @@ void LottieControllerBridge::SetSegment(double start, double end)
 
 void LottieControllerBridge::PlaySegments(AnimationSegment segmentsNew[], int arrayLength, bool forceFlag, bool hasForceFlag)
 {
-    //std::lock_guard lock_guard(locker);
+
     // FFI 边界不信任外部数量值：限制单次段数上限，防止恶意/错误长度驱动越界读取
     if (segmentsNew == nullptr || arrayLength <= 0 || arrayLength > MAX_FFI_ARRAY_LENGTH) {
         // 防止空指针数组被越界读取
@@ -252,7 +252,7 @@ void LottieControllerBridge::PlaySegments(AnimationSegment segmentsNew[], int ar
 
 void LottieControllerBridge::ResetSegments(bool forceFlag)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     DRAWING_LOGD("LottieControllerBridge::ResetSegments() called, id: %{public}s", this->lottieId_.c_str());
     if (lottieHandler != nullptr) {
@@ -263,7 +263,7 @@ void LottieControllerBridge::ResetSegments(bool forceFlag)
 
 void LottieControllerBridge::SetSpeed(double speed)
 {
-    //std::lock_guard lock_guard(locker);
+
     // 拒绝 NaN/Inf 播放速度，避免速度值污染帧推进计算。
     // 极端有限值（如 1e300）的量级钳制由下游 LottieHandler::SetSpeed 统一执行
     //（引用 number_constant.h 的 MAX_SPEED_LIMIT，见 lottie_handler.cpp），
@@ -282,7 +282,7 @@ void LottieControllerBridge::SetSpeed(double speed)
 
 void LottieControllerBridge::SetDirection(int direction)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     DRAWING_LOGD("LottieControllerBridge::SetDirection() called, id: %{public}s", this->lottieId_.c_str());
     if (lottieHandler != nullptr) {
@@ -293,7 +293,7 @@ void LottieControllerBridge::SetDirection(int direction)
 
 bool LottieControllerBridge::SetSubframe(bool isSubframeEnabled)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         lottieHandler->SetIsSubframeEnabled(isSubframeEnabled);
@@ -306,7 +306,7 @@ bool LottieControllerBridge::SetSubframe(bool isSubframeEnabled)
 
 void LottieControllerBridge::TriggerEvent(char *name)
 {
-    //std::lock_guard lock_guard(locker);
+
     // FFI 字符串限长：find 的隐式 std::string 构造依赖 strlen，
     // 未终止/超长指针会越界读取，入口先做 strnlen 校验（评审 warning）
     if (!validFFIString(name)) {
@@ -328,7 +328,7 @@ void LottieControllerBridge::TriggerEvent(char *name)
 
 void LottieControllerBridge::AddEventListener(char *eventName, CallbackFunc callback)
 {
-    //std::lock_guard lock_guard(locker);
+
     // FFI 字符串限长校验（同 TriggerEvent，评审 warning）
     if (!validFFIString(eventName)) {
         return;
@@ -359,13 +359,13 @@ void LottieControllerBridge::AddEventListener(char *eventName, CallbackFunc call
 
 void LottieControllerBridge::RemoveEventListener(char *eventName, CallbackFunc callback, bool hasCallbackFunc)
 {
-    //std::lock_guard lock_guard(locker);
+
     // FFI 字符串限长校验（同 TriggerEvent，评审 warning）
     if (!validFFIString(eventName)) {
         return;
     }
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
-    //DRAWING_LOGD("LottieControllerBridge::RemoveEventListener() called, id: %{public}s", this->lottieId_.c_str());
+
     if (lottieHandler != nullptr && lottieHandler->lottieListener_ != nullptr) {
         auto it = listenerEventMap.find(eventName);
         if (it == listenerEventMap.end()) {
@@ -390,7 +390,7 @@ void LottieControllerBridge::RemoveEventListener(char *eventName, CallbackFunc c
 
 void LottieControllerBridge::ChangeColor(char *layer, double *startColor, int startColorLen, double *endColor, int endColorLen)
 {
-    //std::lock_guard lock_guard(locker);
+
     // FFI 字符串限长校验（layer 用于图层查找，同口径防无界 strlen，评审 warning）
     if (!validFFIString(layer)) {
         return;
@@ -448,8 +448,8 @@ void LottieControllerBridge::UpdateLottieConfig(LottieDataConfig config,
                                                 std::shared_ptr<LottieConfigBridge>& configData,
                                                 std::shared_ptr<LottieHandler>& lottieHandler)
 {
-    //std::lock_guard lock_guard(locker);
-    //处理 resManager 字段 -- 
+
+    //处理 resManager 字段 --
     //cj 的 ResourceManager 对象传不到 c代码层，改成在 cj 直接处理资源，转为 json 字符串或者 Byte 数组？？？
 
     //处理 loop 字段
@@ -569,7 +569,7 @@ void LottieControllerBridge::UpdateLottieConfig(LottieDataConfig config,
 
 void LottieControllerBridge::ReLoad(LottieDataConfig config)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto configData = std::make_shared<LottieConfigBridge>(config);
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler == nullptr) {
@@ -601,7 +601,7 @@ void LottieControllerBridge::ReLoad(LottieDataConfig config)
 
 void LottieControllerBridge::SetContentMode(char *contentModeNew)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler == nullptr) {
         return;
@@ -619,7 +619,7 @@ void LottieControllerBridge::SetContentMode(char *contentModeNew)
 
 void LottieControllerBridge::SetFrameRate(double frameRateNew)
 {
-    //std::lock_guard lock_guard(locker);
+
     constexpr int frameRateLimits = 120;
 
     // 拒绝 NaN/Inf：NaN 能穿透下面所有比较，最终 static_cast<uint32_t>(NaN) 属未定义行为
@@ -680,13 +680,13 @@ void LottieControllerBridge::SetFrameRate(double frameRateNew)
 
 void LottieControllerBridge::SetId(char *lottieId)
 {
-    //std::lock_guard lock_guard(locker);
+
     this->lottieId_ = lottieId;
 }
 
 CJBytesArray LottieControllerBridge::GetId()
 {
-    //std::lock_guard lock_guard(locker);
+
     if (this != nullptr) {
         std::string str = this->lottieId_.c_str();
         CJBytesArray lottieId = stringToCJBytesArray(str);
@@ -697,7 +697,7 @@ CJBytesArray LottieControllerBridge::GetId()
 
 CJBoolStruct LottieControllerBridge::GetLoaded()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         bool isLoaded = lottieHandler->GetIsLoaded();
@@ -709,7 +709,7 @@ CJBoolStruct LottieControllerBridge::GetLoaded()
 
 CJFloat64Struct LottieControllerBridge::GetFirstFrame()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         float firstFrame = lottieHandler->GetFirstFrame();
@@ -720,7 +720,7 @@ CJFloat64Struct LottieControllerBridge::GetFirstFrame()
 
 void LottieControllerBridge::SetCurrentFrame(float currentFrame)
 {
-    //std::lock_guard lock_guard(locker);
+
     // 拒绝 NaN/Inf 帧值，避免 currentFrame_ 变为 NaN 后向渲染链传播
     if (!std::isfinite(currentFrame)) {
         DRAWING_LOGE("LottieControllerBridge::SetCurrentFrame: invalid frame value.");
@@ -729,7 +729,7 @@ void LottieControllerBridge::SetCurrentFrame(float currentFrame)
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         lottieHandler->SetCurrentFrame(currentFrame);
-        //DRAWING_LOGD("SetCurrentFrame %{public}f", currentFrame);
+
     }
 
     return;
@@ -737,7 +737,7 @@ void LottieControllerBridge::SetCurrentFrame(float currentFrame)
 
 CJFloat64Struct LottieControllerBridge::GetCurrentFrame()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         // 目前不支持子帧插值，只考虑返回整数值
@@ -749,7 +749,7 @@ CJFloat64Struct LottieControllerBridge::GetCurrentFrame()
 
 void LottieControllerBridge::SetCurrentRawFrame(float currentRawFrame)
 {
-    //std::lock_guard lock_guard(locker);
+
     // 拒绝 NaN/Inf 帧值，避免 currentRawFrame_ 变为 NaN 后向渲染链传播
     if (!std::isfinite(currentRawFrame)) {
         DRAWING_LOGE("LottieControllerBridge::SetCurrentRawFrame: invalid frame value.");
@@ -758,14 +758,14 @@ void LottieControllerBridge::SetCurrentRawFrame(float currentRawFrame)
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         lottieHandler->SetCurrentFrame(currentRawFrame);
-        //DRAWING_LOGD("SetCurrentRawFrame %{public}d", currentRawFrame);
+
     }
     return;
 }
 
 CJFloat64Struct LottieControllerBridge::GetCurrentRawFrame()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         float currentRawFrame = lottieHandler->GetCurrentRawFrame();
@@ -776,7 +776,7 @@ CJFloat64Struct LottieControllerBridge::GetCurrentRawFrame()
 
 CJFloat64Struct LottieControllerBridge::GetTotalFrames()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         float totalFrames = lottieHandler->GetTotalFrames();
@@ -787,7 +787,7 @@ CJFloat64Struct LottieControllerBridge::GetTotalFrames()
 
 CJFloat64Struct LottieControllerBridge::GetDataFrameRate()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         double frameRate = lottieHandler->GetFrameRate();
@@ -798,7 +798,7 @@ CJFloat64Struct LottieControllerBridge::GetDataFrameRate()
 
 CJFloat64Struct LottieControllerBridge::GetFrameMult()
 {
-    //std::lock_guard lock_guard(locker);
+
     constexpr float persent = 1000.0;
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
@@ -810,7 +810,7 @@ CJFloat64Struct LottieControllerBridge::GetFrameMult()
 
 CJInt64Struct LottieControllerBridge::GetPlayCount()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         int playCount = lottieHandler->GetPlayCount();
@@ -821,7 +821,7 @@ CJInt64Struct LottieControllerBridge::GetPlayCount()
 
 CJBoolStruct LottieControllerBridge::GetIsPaused()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         bool isPaused = lottieHandler->GetIsPaused();
@@ -832,7 +832,7 @@ CJBoolStruct LottieControllerBridge::GetIsPaused()
 
 CJBoolStruct LottieControllerBridge::GetAutoPlay()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         bool autoplay = lottieHandler->GetLottieConfig()->GetAutoplay();
@@ -843,7 +843,7 @@ CJBoolStruct LottieControllerBridge::GetAutoPlay()
 
 CJInt64Struct LottieControllerBridge::GetLoop()
 {
-    //std::lock_guard lock_guard(locker);
+
     /**
      * 动画播放结束后, 是否循环播放。默认值 -1, 值为 -1 时代表无限循环播放, 值 >=1 时为设置重复播放的次数
      * 定为 Int64 数据类型，< 0 表示无限循环播放；= 0 表示 不循环播放；> 0 为设置重复播放的次数。
@@ -868,7 +868,7 @@ CJInt64Struct LottieControllerBridge::GetLoop()
 
 CJFloat64Struct LottieControllerBridge::GetTimeCompleted()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         float timeCompleted = lottieHandler->GetTimeCompleted();
@@ -879,7 +879,7 @@ CJFloat64Struct LottieControllerBridge::GetTimeCompleted()
 
 CJInt64Struct LottieControllerBridge::GetSegmentPos()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         int segmentPos = static_cast<int32_t>(lottieHandler->GetSegmentPos());
@@ -890,7 +890,7 @@ CJInt64Struct LottieControllerBridge::GetSegmentPos()
 
 CJBoolStruct LottieControllerBridge::GetIsSubframeEnabled()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         bool isSubframeEnabled = lottieHandler->GetIsSubframeEnabled();
@@ -901,7 +901,7 @@ CJBoolStruct LottieControllerBridge::GetIsSubframeEnabled()
 
 CJFloat64Struct LottieControllerBridge::GetDuration(bool inFrames)
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         double duration = inFrames ? lottieHandler->GetTotalFrames()
@@ -913,7 +913,7 @@ CJFloat64Struct LottieControllerBridge::GetDuration(bool inFrames)
 
 CJFloat64Struct LottieControllerBridge::GetPlaySpeed()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         double playSpeed = lottieHandler->GetPlaySpeed();
@@ -924,7 +924,7 @@ CJFloat64Struct LottieControllerBridge::GetPlaySpeed()
 
 CJInt64Struct LottieControllerBridge::GetPlayDirection()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler != nullptr) {
         long long direction = static_cast<int32_t>(lottieHandler->GetDirection());
@@ -936,7 +936,7 @@ CJInt64Struct LottieControllerBridge::GetPlayDirection()
 
 CJAnimationSegmentArray LottieControllerBridge::GetSegments()
 {
-    //std::lock_guard lock_guard(locker);
+
     auto lottieHandler = GetValidLottieHandler(this->lottieId_);
     if (lottieHandler == nullptr) {
         return {size: 0};
@@ -956,7 +956,6 @@ CJAnimationSegmentArray LottieControllerBridge::GetSegments()
 
 void LottieControllerBridge::SetLottieId(std::string lottieId)
 {
-    //std::lock_guard lock_guard(locker);
     this->lottieId_ = lottieId;
 }
 

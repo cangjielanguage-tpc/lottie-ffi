@@ -153,8 +153,7 @@ bool LottieConfigBridge::Parse(LottieDataConfig config)
     //cj 的 ResourceManager 对象传不到 c代码层，改成在 cj 直接处理资源，转为 json 字符串或者 Byte 数组？？？
 
     //TODO:lipei----------------[225925]--------------------
-    //处理 density 字段
-    //bgColor_ = config.bgColor;
+    //处理 density 字段  //bgColor_ = config.bgColor;
     
     //处理 listener 字段
     if (listener_ == nullptr) {

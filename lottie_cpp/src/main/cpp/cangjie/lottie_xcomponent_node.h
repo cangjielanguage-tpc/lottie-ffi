@@ -107,7 +107,7 @@ private:
 
 extern "C" { // cangjie [LottieXcomponentNode] ffi
 
-//int64_t cj_LottieViewController_createLottieView();
+
 
 
 

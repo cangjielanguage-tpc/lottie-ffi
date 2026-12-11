@@ -68,13 +68,6 @@ public class LottieView {
             animationConfig
         )
 
-        if (this.config.autoSkip && this.config.visible) {
-            //TODO:lipei-----------------------------------[未实现]-----------------------------------------------
-            lottieSetVisible(this.config.lottieId, true);
-        } else if (this.config.autoSkip && !this.config.visible) {
-            //TODO:lipei-----------------------------------[未实现]-----------------------------------------------
-            lottieSetVisible(this.config.lottieId, false);
-        }
     }
 
     protected func aboutToDisappear(): Unit {
