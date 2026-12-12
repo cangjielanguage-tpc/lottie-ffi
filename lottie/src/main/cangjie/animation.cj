@@ -319,12 +319,3 @@ func createNativeRoot(lottieId: String, config: AnimationConfig): Unit {
         }
     }
 }
-
-
-/**
- * 设置组件当前是否可见
- * @param { string } lottieId - 动画ID
- * @param { boolean } visible - 是否可见
- */
-//TODO:lipei-----------------------------------[未实现]-----------------------------------------------
-func lottieSetVisible(lottieId: String, visible: Bool): Unit {}

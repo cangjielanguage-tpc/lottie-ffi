@@ -1,3 +1,6 @@
+## 1.0.4
+
+- 修改 cjpm.toml target 链接选项，完全开启 relro
 
 ## 1.0.3
 
